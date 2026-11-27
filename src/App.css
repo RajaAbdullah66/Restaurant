@@ -4059,6 +4059,21 @@ p {
     max-width: none;
     padding: 0;
   }
+
+  body.printing-closing-report .screen-content > * {
+    display: none !important;
+  }
+
+  body.printing-closing-report .screen-content > .saved-closing-summary {
+    display: block !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  body.printing-closing-report .saved-closing-summary .panel-heading > button {
+    display: none !important;
+  }
 }
 
 .mobile-nav-backdrop,

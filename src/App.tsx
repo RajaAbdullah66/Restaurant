@@ -616,8 +616,12 @@ function App() {
   useEffect(() => {
     if (screen !== 'reports' || !printClosingDate) return
     const timer = window.setTimeout(() => {
-      const cleanup = () => document.body.classList.remove('printing-report')
+      const cleanup = () => {
+        document.body.classList.remove('printing-report')
+        document.body.classList.remove('printing-closing-report')
+      }
       document.body.classList.add('printing-report')
+      document.body.classList.add('printing-closing-report')
       window.addEventListener('afterprint', cleanup, { once: true })
       window.print()
       setPrintClosingDate(null)
@@ -911,6 +915,10 @@ function App() {
   }
 
   const printOrderDocument = (order: Order, mode: Exclude<PrintMode, null>) => {
+    if (mode === 'receipt' && order.status !== 'billed') {
+      notify('Bill not generated', 'A customer receipt can only be printed after generating the bill.')
+      return
+    }
     setPrintOrder(order)
     setPrintMode(mode)
   }
@@ -2645,8 +2653,22 @@ function ReportsPanel({
   })
   const maxPeriodSales = Math.max(1, ...salesBars.map((bar) => bar.sales))
   const printReport = () => {
-    const cleanup = () => document.body.classList.remove('printing-report')
+    const cleanup = () => {
+      document.body.classList.remove('printing-report')
+      document.body.classList.remove('printing-closing-report')
+    }
     document.body.classList.add('printing-report')
+    window.addEventListener('afterprint', cleanup, { once: true })
+    window.print()
+  }
+
+  const printClosingSummary = () => {
+    const cleanup = () => {
+      document.body.classList.remove('printing-report')
+      document.body.classList.remove('printing-closing-report')
+    }
+    document.body.classList.add('printing-report')
+    document.body.classList.add('printing-closing-report')
     window.addEventListener('afterprint', cleanup, { once: true })
     window.print()
   }
@@ -2735,7 +2757,7 @@ function ReportsPanel({
         <div className="panel list-panel report-list saved-closing-summary">
           <div className="panel-heading">
             <div><h2>Saved closing · {displayedClosing.date}</h2><p>Closed by {displayedClosing.closedBy} at {formatTime(displayedClosing.closedAt)}</p></div>
-            <button type="button" className="primary-button" onClick={printReport}><Printer size={15} /> Print closing</button>
+            <button type="button" className="primary-button" onClick={printClosingSummary}><Printer size={15} /> Print closing</button>
           </div>
           <div className="report-grid">
             <div className="report-card"><span>Orders</span><strong>{closingOrderCount}</strong></div>
@@ -2743,6 +2765,10 @@ function ReportsPanel({
             <div className="report-card"><span>Cash</span><strong>{formatCurrency(displayedClosing.totalCash)}</strong></div>
             <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(displayedClosing.totalEasypaisa)}</strong></div>
             <div className="report-card"><span>Bank</span><strong>{formatCurrency(displayedClosing.totalBank)}</strong></div>
+            <div className="report-card"><span>Expenses</span><strong>{formatCurrency(displayedClosing.totalExpense)}</strong></div>
+            <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(displayedClosing.estimatedItemCost)}</strong></div>
+            <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(displayedClosing.profit)}</strong></div>
+            <div className="report-card"><span>Best seller</span><strong>{displayedClosing.bestSeller ? `${displayedClosing.bestSeller.name} · ${displayedClosing.bestSeller.quantity} sold` : 'Not recorded'}</strong></div>
             <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(displayedClosing.cashInHand)}</strong></div>
             <div className="report-card"><span>Cash submitted</span><strong>{formatCurrency(displayedClosing.cashierSubmittedAmount)}</strong></div>
           </div>
@@ -3157,6 +3183,12 @@ function DailyClosingPanel({
     .reduce((sum, order) => sum + order.total, 0)
   const totalExpense = expenses.filter((expense) => localDateKey(new Date(expense.date)) === date).reduce((sum, expense) => sum + expense.amount, 0)
   const estimatedItemCost = saleOrders.reduce((sum, order) => sum + order.items.reduce((itemSum, item) => itemSum + item.unitCost * item.quantity, 0), 0)
+  const soldItems = new Map<string, number>()
+  saleOrders.forEach((order) => {
+    order.items.forEach((item) => soldItems.set(item.name, (soldItems.get(item.name) ?? 0) + item.quantity))
+  })
+  const topSeller = [...soldItems.entries()].sort((first, second) => second[1] - first[1])[0]
+  const bestSeller = topSeller ? { name: topSeller[0], quantity: topSeller[1] } : null
   const cashierSubmittedAmount = Number(submittedAmount) || 0
   const cashInHand = totalCash - cashierSubmittedAmount
   const existingClosing = closings.find((closing) => closing.date === date && closing.shift === 'Daily')
@@ -3166,6 +3198,7 @@ function DailyClosingPanel({
     const confirmation = [
       `Orders today: ${todayOrderCount}`,
       `Total sale: ${formatCurrency(totalSale)}`,
+      `Best seller: ${bestSeller ? `${bestSeller.name} (${bestSeller.quantity})` : 'None'}`,
       `Cash: ${formatCurrency(totalCash)}`,
       `Easypaisa: ${formatCurrency(totalEasypaisa)}`,
       `Bank: ${formatCurrency(totalBank)}`,
@@ -3188,6 +3221,7 @@ function DailyClosingPanel({
       cashInHand,
       cashierSubmittedAmount,
       orderCount: todayOrderCount,
+      bestSeller,
       estimatedItemCost,
       profit: totalSale - totalExpense - estimatedItemCost,
     })
@@ -3209,6 +3243,7 @@ function DailyClosingPanel({
         <div className="report-card"><span>Total cash</span><strong>{formatCurrency(totalCash)}</strong></div>
         <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(totalEasypaisa)}</strong></div>
         <div className="report-card"><span>Bank</span><strong>{formatCurrency(totalBank)}</strong></div>
+        <div className="report-card"><span>Best seller</span><strong>{bestSeller ? `${bestSeller.name} · ${bestSeller.quantity} sold` : 'No sales yet'}</strong></div>
         <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(cashInHand)}</strong></div>
       </div>
 

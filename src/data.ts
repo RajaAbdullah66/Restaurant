@@ -107,6 +107,7 @@ export type DailyClosing = {
   cashInHand: number
   cashierSubmittedAmount: number
   orderCount?: number
+  bestSeller?: { name: string; quantity: number } | null
   estimatedItemCost: number
   profit: number
 }
