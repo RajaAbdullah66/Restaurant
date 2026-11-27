@@ -364,6 +364,23 @@ button {
   gap: 13px;
 }
 
+.topbar-mobile-logout {
+  display: none;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid #f0dfda;
+  border-radius: 9px;
+  color: #a64e43;
+  background: #fff8f6;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .connection-pill {
   display: flex;
   height: 30px;
@@ -1552,6 +1569,30 @@ p {
 .inventory-stat-card.warning {
   border-color: #f3e1d8;
   background: #fffaf6;
+}
+
+.inventory-stat-card-button {
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.inventory-stat-card-button:hover,
+.inventory-stat-card-button.selected {
+  border-color: #e5b7a8;
+  box-shadow: 0 5px 15px rgba(153, 79, 56, 0.1);
+}
+
+.inventory-stat-card-button:active {
+  transform: translateY(1px);
+}
+
+.inventory-stat-card-button:focus-visible {
+  outline: 2px solid #b75d49;
+  outline-offset: 2px;
 }
 
 .inventory-stat-card span {
@@ -3318,6 +3359,10 @@ p {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  .module-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .sidebar {
     display: none;
   }
@@ -3330,6 +3375,10 @@ p {
   .topbar {
     height: 62px;
     padding: 0 22px;
+  }
+
+  .topbar-mobile-logout {
+    display: inline-flex;
   }
 
   .screen-content {
@@ -3456,13 +3505,32 @@ p {
     padding: 0 15px;
   }
 
+  .topbar-actions {
+    flex: 0 0 auto;
+    gap: 6px;
+  }
+
+  .topbar-mobile-logout {
+    min-height: 32px;
+    gap: 4px;
+    padding: 0 7px;
+    font-size: 9px;
+  }
+
   .breadcrumb {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
     gap: 7px;
     font-size: 9px;
   }
 
+  .breadcrumb span:first-child,
   .breadcrumb strong {
+    overflow: hidden;
     font-size: 9px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .topbar-actions {
@@ -3489,6 +3557,18 @@ p {
 
   .screen-content {
     padding: 19px 14px 22px;
+  }
+
+  .menu-add-panel {
+    display: none;
+  }
+
+  .menu-live-panel {
+    grid-column: 1 / -1;
+  }
+
+  .settings-panel .form-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .dashboard-welcome {

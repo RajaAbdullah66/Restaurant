@@ -1337,7 +1337,10 @@ function App() {
     { key: 'closing', label: 'Closing', icon: CircleDollarSign, allowed: allowedScreens[loggedInUser.role].includes('closing') },
     { key: 'settings', label: 'Settings', icon: Monitor, allowed: allowedScreens[loggedInUser.role].includes('settings') },
   ]
-  const mobileNavItems = navButtons.filter((item) => item.allowed)
+  const mobileNavOrder = ['dashboard', 'pos', 'reports', 'inventory', 'menu', 'expenses', 'closing', 'settings']
+  const mobileNavItems = navButtons
+    .filter((item) => item.allowed)
+    .sort((first, second) => mobileNavOrder.indexOf(first.key) - mobileNavOrder.indexOf(second.key))
   const mobilePrimaryItems = mobileNavItems.slice(0, 3)
   const mobileMoreItems = mobileNavItems.slice(3)
   return (
@@ -1405,6 +1408,10 @@ function App() {
               <strong>{loggedInUser.displayName}</strong>
               <span>{loggedInUser.role[0].toUpperCase() + loggedInUser.role.slice(1)} account</span>
             </div>
+            <button className="topbar-mobile-logout" type="button" onClick={handleLogout} aria-label="Log out" title="Log out">
+              <LogOut size={15} />
+              <span>Log out</span>
+            </button>
           </div>
         </header>
 
@@ -2183,8 +2190,10 @@ function KitchenDisplay({
 
 function InventoryPanel({ inventory, onAdjustInventory }: { inventory: InventoryItem[]; onAdjustInventory: (name: string, amount: number, note: string) => void }) {
   const [quantities, setQuantities] = useState<Record<string, string>>({})
+  const [showLowStockOnly, setShowLowStockOnly] = useState(false)
   const lowStock = inventory.filter((item) => item.stock <= item.alertThreshold)
   const totalStockValue = inventory.reduce((sum, item) => sum + item.stock * item.unitCost, 0)
+  const visibleInventory = showLowStockOnly ? lowStock : inventory
 
   return (
     <section className="screen-content">
@@ -2202,14 +2211,24 @@ function InventoryPanel({ inventory, onAdjustInventory }: { inventory: Inventory
           <span>Total stock value</span>
           <strong>{formatCurrency(totalStockValue)}</strong>
         </div>
-        <div className="inventory-stat-card warning">
-          <span>Low stock alerts</span>
+        <button
+          type="button"
+          className={`inventory-stat-card inventory-stat-card-button warning ${showLowStockOnly ? 'selected' : ''}`}
+          aria-label={`${lowStock.length} low stock items. ${showLowStockOnly ? 'Show all inventory' : 'Show low stock items'}.`}
+          aria-pressed={showLowStockOnly}
+          onClick={() => setShowLowStockOnly((show) => !show)}
+        >
+          <span>{showLowStockOnly ? 'Low stock items · showing list' : 'Low stock alerts · click to view'}</span>
           <strong>{lowStock.length}</strong>
-        </div>
+        </button>
       </div>
 
       <div className="inventory-grid">
-        {inventory.map((item) => (
+        {visibleInventory.length === 0 ? (
+          <div className="empty-box">
+            {showLowStockOnly ? 'No low stock ingredients right now.' : 'No inventory items yet.'}
+          </div>
+        ) : visibleInventory.map((item) => (
           <article key={item.name} className={`inventory-card ${item.stock <= item.alertThreshold ? 'low' : ''}`}>
             <div className="inventory-card-top">
               <span>{item.name}</span>
@@ -2319,7 +2338,7 @@ function MenuManagerPanel({
       </div>
 
       <div className="module-layout">
-        <div className="panel form-panel">
+        <div className="panel form-panel menu-add-panel">
           <h2>Add menu item</h2>
           <div className="form-grid">
             <label>
@@ -2379,7 +2398,7 @@ function MenuManagerPanel({
           <button className="primary-button" type="button" onClick={addMenuItem} disabled={!form.name.trim() || !form.category.trim() || Number(form.price) <= 0 || Boolean(form.halfPrice) !== Boolean(form.fullPrice)}>Add item</button>
         </div>
 
-        <div className="panel list-panel">
+        <div className="panel list-panel menu-live-panel">
           <h2>Live menu</h2>
           <div className="stack-list">
             {menu.map((item) => (
