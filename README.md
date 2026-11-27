@@ -1,6 +1,6 @@
-# Mehfil Restaurant OS
+# Zaiqa Restaurant Gahri Habibullah
 
-Offline-first restaurant management app with local storage, a SQLite sync service, and an Electron desktop wrapper.
+Offline-first restaurant POS and management app with local storage, a SQLite sync service, and an Electron desktop wrapper.
 
 ## Run on the restaurant PC
 
@@ -12,33 +12,55 @@ Offline-first restaurant management app with local storage, a SQLite sync servic
 
 The app remains usable when offline. IndexedDB and local storage remain the local working copy; changes are sent to the server when connectivity returns. The server keeps a versioned snapshot in `restaurant.sqlite`. If two devices change data from the same revision, the app pauses automatic sync and asks whether to use the server copy or the current device copy.
 
-## Table service workflow
+## Supabase cloud sync
 
-- Two entry paths are supported. A waiter can place the order on a mobile/tablet device from a waiter account, or take the order manually at the table and ask the cashier to place it in the cashier account. Either way the unpaid order reserves its table and appears on the kitchen display.
-- When a cashier places a dine-in order, waiters receive a notification that the order was sent. When the kitchen marks an order Ready, both cashier and waiter devices are notified. Cashiers also get notifications for waiter-submitted takeaway and delivery orders.
-- The cashier **Unpaid bills** panel lists every unpaid order. **Open** loads it for changes; **Print bill** asks for confirmation, prints the receipt, marks it paid, and releases the table. The table status board shows only tables with active orders. Free tables can still be selected from the order panel.
-- Kitchen staff advance tickets through Preparing, Ready, and Served. The bell shows a live count: kitchen devices see pending/preparing tickets, cashiers see waiter-submitted and ready orders, and waiters see ready orders plus pending/preparing dine-in orders placed by a cashier. Click a notification to open the ticket. Devices sync on a 30-second polling interval when connected; this is not push/instant notification delivery.
-- A table is released only after its order is paid or cancelled. Cashiers and administrators can remove an unused table in Settings; tables with active orders are protected and past orders remain in history.
+The app can use Supabase as its shared snapshot server so the desktop app and mobile PWA can sync over different internet connections. The local PC server remains available as the default option. Supabase stores one versioned JSON snapshot containing restaurant data and inventory; each device continues to keep its own offline working copy. Updates are polled every 30 seconds, and simultaneous edits are surfaced as a conflict instead of silently overwriting one another.
+
+1. Create a Supabase project and open its SQL Editor.
+2. Run [`supabase/schema.sql`](./supabase/schema.sql) to create the snapshot and membership tables with Row Level Security (RLS).
+3. In Supabase Authentication, create a staff user. Public sign-up is not needed; invite/create accounts only for staff.
+4. Add the user as a restaurant member from the SQL Editor, replacing the email:
+   ```sql
+   insert into public.restaurant_members (user_id, role)
+   select id, 'owner'
+   from auth.users
+   where lower(email) = lower('owner@example.com')
+   on conflict (user_id) do update set role = excluded.role;
+   ```
+5. In each app's Settings, choose **Supabase cloud**, enter the Project URL and **publishable** (or legacy `anon`) key, then sign in with the staff user's Supabase Auth email and password.
+6. On the first device, if the cloud snapshot is empty, choose **Replace server with this device** to upload its local restaurant data. On other devices, choose **Use server copy on this device** when asked to pair, so they start with the same data.
+7. For mobile access, host/serve the PWA over HTTPS, install it from the phone's browser, and configure the same Supabase project and a member account there.
+
+Never put a Supabase `service_role` or secret key in this app. The publishable/anon key is intended for client apps only because the schema requires an authenticated user and RLS membership for snapshot access. Keep staff accounts restricted and back up the Supabase database. Supabase sign-in is currently separate from the app's local owner/cashier login; local demo account management is not a security boundary for cloud data.
+
+## Cashier and order workflow
+
+- Only owner and cashier accounts are enabled. Cashiers select a dine-in table before ordering, or choose takeaway/delivery without a table.
+- Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order. The order is saved locally and recipe stock is deducted once.
+- **Generate bill & print** saves the final prices, discount, and optional tax percentage and locks them. After payment is received, the cashier selects Cash, Easypaisa, or Bank and presses **Mark paid**. Only paid orders are included in revenue and payment reports.
+- Recent and report order rows are clickable. Paid orders show an “Already paid” notice; only **Generate bill & print** prints a customer receipt. Unpaid orders open in the POS with a **Mark paid** action.
+- Takeaway and delivery buttons show their unpaid order lists. Dine-in orders remain available from their reserved table until paid or cancelled.
+- A table is released only after its order is paid or cancelled. Cashiers can add tables in Settings; tables with active orders are protected and past orders remain in history.
+- Closing asks for confirmation and shows today’s paid order count, sales, cash, Easypaisa, bank, submitted cash, and remaining cash before saving and printing the daily report. Saved reports can be opened and printed from Reports.
 - Cancelling an unpaid order restores the exact recipe stock consumed by that order. Reprinting an unchanged ticket does not deduct stock again.
 
 ## Menu, inventory, and reports
 
-- Karahi dishes include Half and Full serving cards out of the box. Optional Half and Full prices can be added to other menu items, and both price and cost can be edited from **Menu → Edit size prices**. The recipe editor accepts ingredient amounts per full serving; Half uses half of those amounts.
+- When adding a menu item, optional Half and Full prices create click-to-order serving-size cards. The recipe editor accepts ingredient amounts per full serving; Half uses half of those amounts.
+- Menu categories can be typed while adding a dish. Existing category names are reused regardless of letter case; new names create new POS categories.
 - Default menu recipes are estimates. Set the actual recipes and opening stock before using inventory figures for purchasing or service decisions. Items without a recipe do not deduct ingredients.
 - Inventory deductions occur when an order is sent to the kitchen. Orders are blocked if their recipe would drive tracked stock below zero. Inventory cost and estimated profit use saved menu-item cost estimates.
-- “Other” expenses require a name. Reports are daily only: estimated profit is that day’s paid sales minus logged expenses minus estimated item costs.
-- Save one closing report per day. Closing totals include that date’s paid orders and logged expenses; cash in hand is cash sales minus the amount entered as submitted. Cash, Card, and Account payments are reported separately. Expenses do not currently track a payment method, so cash expenses are not separately subtracted from cash in hand.
-- Inventory quantities are stored and displayed to two decimal places. Menu-item and per-size cost estimates can be edited in Menu.
-- Settings includes a JSON backup download (passwords are intentionally excluded).
+- Inventory can also be adjusted manually by adding stock, recording ingredient use, or setting a corrected stock count. Manual adjustments are kept in stock history.
+- Cashiers can edit an item’s cart rate and discount before generating the bill; the generated bill freezes those prices and discount.
+- “Other” expenses require a name. Reports can be viewed and printed for any selected date, and include order details, sales by payment channel, expenses, estimated item cost, and estimated profit.
+- Profit is estimated as paid sales minus logged expenses and saved item costs. Enter actual opening stock, recipes, and item costs before relying on inventory and profit figures.
+- Older **Account** and **Card** payments are included under Bank in reports.
 
 ## Roles and access
 
-- Owner: dashboard, reports, kitchen, menu, inventory, and settings/account management; no POS or bill actions.
-- Cashier: POS, kitchen, expenses, reports, closing, menu, inventory, and settings.
-- Waiter: order taking and kitchen submission only.
-- Kitchen: kitchen display only.
-- Role checks are enforced by the app UI on each device, not by server-side authentication. Do not expose the sync server to an untrusted network or use this configuration as a substitute for production security controls.
-- Signing in requires a machine-specific trial or lifetime key. The key is validated locally only, so it is a licensing convenience, not a security boundary. Owners can access Reports from the mobile navigation as well as the desktop sidebar.
+- Owner: dashboard, reports, menu, inventory, and settings/account management; no POS or payment actions.
+- Cashier: POS, expenses, reports, closing, menu, inventory, and settings.
+- Account access is currently enforced by the app on each device, not by server-side role authentication. A sync token grants access to the shared restaurant snapshot; do not expose this service directly to an untrusted network.
 
 ## Connect another device on the restaurant network
 
@@ -47,14 +69,21 @@ The app remains usable when offline. IndexedDB and local storage remain the loca
 - In Settings, use `/api` as the server address and enter the token copied from the server PC.
 - The sync server is bound to the local network. Use a trusted private network; do not expose this plain-HTTP endpoint to the public internet.
 
-For remote access outside the restaurant network, deploy the server behind HTTPS and configure the public API URL in Settings. Configure firewall rules and backups before using real restaurant data.
+## Use on a phone or tablet
+
+The same responsive app runs in a mobile browser and can be installed as a Progressive Web App (PWA); no separate mobile build is required. Serve it from an HTTPS address to enable installation and offline app-shell support. On Android, open the HTTPS address in Chrome and choose **Install app** or **Add to Home screen**. On iPhone or iPad, open it in Safari, tap **Share**, then **Add to Home Screen**. The local HTTP address above can be opened in a mobile browser on the restaurant network, but browsers generally require HTTPS to install it as an app.
+
+The mobile app stores its working data on that device. Configure the same sync server address and access token in Settings to share restaurant data with the desktop; staff accounts and the active POS cart remain device-local. Data sync is polled every 30 seconds, not pushed instantly. The existing machine-specific activation requirement also applies on each device.
+
+## Database and remote access
+
+Use the local SQLite server for a trusted restaurant LAN, or configure Supabase cloud sync for devices on different networks. The local server's shared bearer token is not intended for public internet exposure. Supabase RLS protects the cloud snapshot, but all approved restaurant members can currently access the shared snapshot; the app's local role screen restrictions do not provide server-side role authorization.
 
 ## Develop
 
 - `npm run backend` starts the API and serves the production build on port `47821`.
 - `npm run dev` starts Vite on port `5173`; `/api` is proxied to the local backend.
 - `npm run build` type-checks and builds the web app.
-- `npm test` runs the sync server smoke tests.
 - `npm run desktop:build` builds the web app and opens it in Electron.
 - `npm run dist:win` creates a Windows NSIS installer in `release/`.
 - `npm run dist:portable` creates a portable Windows desktop executable in `release/`.

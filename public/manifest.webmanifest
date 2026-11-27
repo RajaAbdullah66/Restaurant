@@ -1,7 +1,7 @@
 {
-  "name": "Mehfil Restaurant OS",
-  "short_name": "Mehfil",
-  "description": "Offline-first restaurant point of sale",
+  "name": "Zaiqa Restaurant Gahri Habibullah",
+  "short_name": "Zaiqa",
+  "description": "Zaiqa Restaurant point of sale and dashboard",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f7f8f6",
