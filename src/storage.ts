@@ -28,12 +28,24 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
   const settings = {
     ...defaultRestaurantSettings,
     ...savedData.settings,
+    restaurantName: savedData.settings?.restaurantName === 'Mehfil Restaurant' ||
+      savedData.settings?.restaurantName === 'Zakiqa Restaurant Gahri Habibullah'
+      ? defaultRestaurantSettings.restaurantName
+      : savedData.settings?.restaurantName ?? defaultRestaurantSettings.restaurantName,
   }
   return {
     ...initialRestaurantData,
     ...savedData,
+    taxRate: savedData.taxRate ?? initialRestaurantData.taxRate,
     tables: savedData.tables ?? initialRestaurantData.tables,
-    closings: savedData.closings ?? [],
+    selectedTable: savedData.activeOrderId || savedData.cart?.length
+      ? savedData.selectedTable ?? ''
+      : '',
+    closings: (savedData.closings ?? []).map((closing) => ({
+      ...closing,
+      totalEasypaisa: closing.totalEasypaisa ?? 0,
+      totalBank: closing.totalBank ?? closing.totalCard ?? 0,
+    })),
     orders: (savedData.orders ?? []).map((order) => ({
       ...order,
       shift: order.shift ?? settings.shift,

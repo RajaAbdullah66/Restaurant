@@ -18,6 +18,7 @@
     "dist:portable": "npm run build && electron-builder --win portable"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.57.4",
     "idb": "^8.0.4",
     "lucide-react": "^1.70.0",
     "react": "^19.3.1",
@@ -36,7 +37,7 @@
   },
   "build": {
     "appId": "com.devqueld.mehfilrestaurant",
-    "productName": "Mehfil Restaurant OS",
+    "productName": "Zaiqa Restaurant Gahri Habibullah",
     "directories": {
       "output": "release"
     },

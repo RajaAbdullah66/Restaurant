@@ -8,7 +8,7 @@ export const categoryNames = [
   'Sides',
 ] as const
 
-export type MenuCategory = (typeof categoryNames)[number]
+export type MenuCategory = string
 
 export type MenuItem = {
   id: string
@@ -33,6 +33,7 @@ export type MenuVariant = {
 export type CartEntry = {
   menuItemId: string
   quantity: number
+  price?: number
 }
 
 export type InventoryMovement = {
@@ -67,13 +68,16 @@ export type Order = {
   }>
   subtotal: number
   discount: number
+  tax?: number
+  taxRate?: number
   total: number
-  status: 'pending' | 'preparing' | 'ready' | 'served' | 'paid' | 'cancelled'
-  paymentMethod?: 'Cash' | 'Card'
+  status: 'pending' | 'preparing' | 'ready' | 'served' | 'billed' | 'paid' | 'cancelled'
+  paymentMethod?: 'Cash' | 'Easypaisa' | 'Bank' | 'Account' | 'Card'
   shift?: RestaurantSettings['shift']
   submittedBy?: string
   submittedByRole?: 'owner' | 'cashier' | 'waiter' | 'kitchen'
   createdAt: string
+  paidAt?: string
   updatedAt: string
 }
 
@@ -91,15 +95,18 @@ export type Expense = {
 export type DailyClosing = {
   id: string
   date: string
-  shift: RestaurantSettings['shift']
+  shift: RestaurantSettings['shift'] | 'Daily'
   closedAt: string
   closedBy: string
   totalSale: number
   totalCash: number
+  totalEasypaisa: number
+  totalBank: number
   totalCard: number
   totalExpense: number
   cashInHand: number
   cashierSubmittedAmount: number
+  orderCount?: number
   estimatedItemCost: number
   profit: number
 }
@@ -123,6 +130,7 @@ export type RestaurantData = {
   orderType: Order['orderType']
   selectedTable: string
   discount: number
+  taxRate: number
   activeOrderId: string | null
   thankYouMessage: string
   expenses: Expense[]
@@ -130,8 +138,8 @@ export type RestaurantData = {
 }
 
 export const defaultRestaurantSettings: RestaurantSettings = {
-  restaurantName: 'Mehfil Restaurant',
-  address: 'Lahore, Pakistan',
+  restaurantName: 'Zaiqa Restaurant Gahri Habibullah',
+  address: 'Gahri Habibullah, Pakistan',
   phone: '+92 300 1234567',
   shift: 'Morning',
   printerSize: '80mm',
@@ -165,8 +173,9 @@ export const initialRestaurantData: RestaurantData = {
   closings: [],
   cart: [],
   orderType: 'Dine-in',
-  selectedTable: 'Table 1',
+  selectedTable: '',
   discount: 0,
+  taxRate: 0,
   activeOrderId: null,
   thankYouMessage: defaultRestaurantSettings.thankYouMessage,
   expenses: defaultExpenses,

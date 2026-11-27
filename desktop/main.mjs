@@ -29,6 +29,7 @@ async function createWindow() {
     minWidth: 1024,
     minHeight: 700,
     show: false,
+    autoHideMenuBar: true,
     backgroundColor: '#f7f8f6',
     webPreferences: {
       contextIsolation: true,
@@ -37,14 +38,15 @@ async function createWindow() {
     },
   })
 
+  mainWindow.removeMenu()
   mainWindow.once('ready-to-show', () => mainWindow.show())
   mainWindow.on('closed', () => { mainWindow = null })
   await mainWindow.loadURL('http://127.0.0.1:47821/')
 }
 
 app.whenReady().then(createWindow).catch((error) => {
-  console.error('Could not start Mehfil Restaurant OS.', error)
-  dialog.showErrorBox('Mehfil could not start', error instanceof Error ? error.message : String(error))
+  console.error('Could not start Zaiqa Restaurant Gahri Habibullah.', error)
+  dialog.showErrorBox('Zaiqa Restaurant could not start', error instanceof Error ? error.message : String(error))
   app.quit()
 })
 
