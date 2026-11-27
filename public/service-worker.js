@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mehfil-shell-v2'
+const CACHE_NAME = 'zaiqa-shell-v3'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icons.svg']
 
 self.addEventListener('install', (event) => {

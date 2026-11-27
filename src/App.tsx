@@ -41,7 +41,7 @@ import {
   type RestaurantData,
   type RestaurantSettings,
 } from './data'
-import { loadRestaurantData, saveRestaurantData } from './storage'
+import { clientDataResetKey, loadRestaurantData, prepareClientDataReset, saveRestaurantData } from './storage'
 import {
   getSyncFingerprint,
   createSyncPayload,
@@ -61,7 +61,7 @@ import './App.css'
 
 type Screen = 'dashboard' | 'pos' | 'kitchen' | 'inventory' | 'menu' | 'expenses' | 'reports' | 'closing' | 'settings'
 type Role = 'owner' | 'cashier' | 'waiter' | 'kitchen'
-type PrintMode = 'kot' | 'receipt' | null
+type PrintMode = 'receipt' | null
 type Toast = { title: string; detail: string } | null
 
 type Account = {
@@ -82,11 +82,6 @@ type BeforeInstallPromptEvent = Event & {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
 }
 
-const demoAccounts: Account[] = [
-  { username: 'owner', password: 'owner', role: 'owner', displayName: 'Owner' },
-  { username: 'cashier', password: 'cashier', role: 'cashier', displayName: 'Cashier' },
-]
-
 const defaultLicenseState: LicenseState = {
   keyValue: '',
   kind: 'none',
@@ -103,36 +98,6 @@ const categories = [
   { name: 'Drinks', icon: Sparkles },
   { name: 'Sides', icon: UtensilsCrossed },
 ]
-
-const initialInventory: InventoryItem[] = [
-  { name: 'Chicken kg', unit: 'kg', stock: 24, alertThreshold: 10, unitCost: 290, history: [{ id: 'stock-init-1', date: new Date().toISOString(), change: 24, note: 'Initial stock' }] },
-  { name: 'Mutton kg', unit: 'kg', stock: 12, alertThreshold: 4, unitCost: 1450, history: [{ id: 'stock-init-mutton', date: new Date().toISOString(), change: 12, note: 'Initial stock' }] },
-  { name: 'Oil', unit: 'L', stock: 18, alertThreshold: 5, unitCost: 210, history: [{ id: 'stock-init-2', date: new Date().toISOString(), change: 18, note: 'Initial stock' }] },
-  { name: 'Onion', unit: 'kg', stock: 15, alertThreshold: 8, unitCost: 42, history: [{ id: 'stock-init-3', date: new Date().toISOString(), change: 15, note: 'Initial stock' }] },
-  { name: 'Tomato', unit: 'kg', stock: 14, alertThreshold: 7, unitCost: 55, history: [{ id: 'stock-init-4', date: new Date().toISOString(), change: 14, note: 'Initial stock' }] },
-  { name: 'Spices', unit: 'kg', stock: 9, alertThreshold: 5, unitCost: 160, history: [{ id: 'stock-init-5', date: new Date().toISOString(), change: 9, note: 'Initial stock' }] },
-  { name: 'Rice kg', unit: 'kg', stock: 20, alertThreshold: 9, unitCost: 95, history: [{ id: 'stock-init-6', date: new Date().toISOString(), change: 20, note: 'Initial stock' }] },
-  { name: 'Bread packs', unit: 'packs', stock: 16, alertThreshold: 6, unitCost: 35, history: [{ id: 'stock-init-7', date: new Date().toISOString(), change: 16, note: 'Initial stock' }] },
-]
-
-const ingredientUseMap: Record<string, Partial<Record<string, number>>> = {
-  'Chicken Karahi': { 'Chicken kg': 1.2, Oil: 0.5, Onion: 0.4, Tomato: 0.6, Spices: 0.2 },
-  'Mutton Karahi': { 'Mutton kg': 1.0, Oil: 0.6, Onion: 0.6, Tomato: 0.8, Spices: 0.3 },
-  'White Karahi': { 'Chicken kg': 1.0, Oil: 0.5, Onion: 0.5, Tomato: 0.7, Spices: 0.2 },
-  'BBQ Family Platter': { 'Chicken kg': 1.4, Oil: 0.8, Onion: 0.6, Tomato: 0.5, Spices: 0.4 },
-  'Chicken Tikka Platter': { 'Chicken kg': 1.1, Oil: 0.7, Onion: 0.5, Tomato: 0.4, Spices: 0.3 },
-  'Malai Boti': { 'Chicken kg': 0.8, Oil: 0.3, Onion: 0.3, Tomato: 0.2, Spices: 0.2 },
-  'Seekh Kebab': { 'Chicken kg': 0.7, Oil: 0.3, Onion: 0.2, Tomato: 0.2, Spices: 0.2 },
-  'Chicken Tikka': { 'Chicken kg': 0.8, Oil: 0.3, Onion: 0.2, Tomato: 0.2, Spices: 0.2 },
-  'Halwa Puri': { Oil: 0.1, Onion: 0.1, Tomato: 0.2, Spices: 0.1 },
-  'Anda Paratha': { Oil: 0.2, Onion: 0.1, Tomato: 0.1, Spices: 0.1 },
-  'Nashta Platter': { Oil: 0.2, Onion: 0.2, Tomato: 0.2, Spices: 0.2 },
-  'Butter Naan': { 'Bread packs': 0.5, Oil: 0.1 },
-  'Fresh Salad': { Onion: 0.2, Tomato: 0.2, 'Rice kg': 0.1 },
-  'Mint Margarita': { 'Spices': 0.05 },
-  'Mango Lassi': { 'Spices': 0.05 },
-  'Doodh Patti Chai': { 'Spices': 0.04 },
-}
 
 function localDateKey(date: Date) {
   const year = date.getFullYear()
@@ -189,14 +154,16 @@ function getMachineId() {
 }
 
 function loadAccounts() {
+  if (window.localStorage.getItem(clientDataResetKey) !== 'done') return []
   try {
     const raw = window.localStorage.getItem('mehfil-accounts')
-    if (!raw) return demoAccounts
+    if (!raw) return []
     const parsed = JSON.parse(raw) as Account[]
     const activeAccounts = parsed.filter((account) => account.role === 'owner' || account.role === 'cashier')
-    return activeAccounts.length ? activeAccounts : demoAccounts
-  } catch {
-    return demoAccounts
+    return activeAccounts
+  } catch (error) {
+    console.error('Could not read staff accounts.', error)
+    return []
   }
 }
 
@@ -242,22 +209,21 @@ function App() {
   const machineId = useMemo(() => getMachineId(), [])
   const [screen, setScreen] = useState<Screen>('dashboard')
   const [data, setData] = useState<RestaurantData>(initialRestaurantData)
-  const [loginForm, setLoginForm] = useState({ username: 'owner', password: 'owner' })
+  const [loginForm, setLoginForm] = useState({ username: '', password: '' })
+  const [firstOwnerForm, setFirstOwnerForm] = useState({ displayName: '', username: '', password: '', confirmPassword: '' })
   const [loggedInUser, setLoggedInUser] = useState<Account | null>(null)
   const [accounts, setAccounts] = useState<Account[]>(loadAccounts)
   const [licenseState, setLicenseState] = useState<LicenseState>(loadLicenseState)
   const [inventory, setInventory] = useState<InventoryItem[]>(() => {
+    if (window.localStorage.getItem(clientDataResetKey) !== 'done') return []
     try {
       const saved = window.localStorage.getItem('mehfil-inventory')
-      if (!saved) return initialInventory
+      if (!saved) return []
       const savedInventory = JSON.parse(saved) as InventoryItem[]
-      return [
-        ...savedInventory,
-        ...initialInventory.filter((item) => !savedInventory.some((savedItem) => savedItem.name === item.name)),
-      ]
+      return savedInventory
     } catch (error) {
       console.error('Could not read local inventory.', error)
-      return initialInventory
+      return []
     }
   })
   const [loading, setLoading] = useState(true)
@@ -287,7 +253,8 @@ function App() {
 
   useEffect(() => {
     let active = true
-    loadRestaurantData()
+    prepareClientDataReset()
+      .then(() => loadRestaurantData())
       .then((savedData) => {
         if (active) setData(savedData)
       })
@@ -785,7 +752,7 @@ function App() {
                 const [baseId, variantId] = menuItem.id.split('::')
                 const base = data.menu.find((item) => item.id === baseId)
                 const variant = base?.variants?.find((item) => item.id === variantId)
-                const recipe = base?.recipe ?? ingredientUseMap[base?.name ?? menuItem.name]
+                const recipe = base?.recipe
                 return recipe ? Object.fromEntries(Object.entries(recipe).map(([name, amount]) => [name, (amount ?? 0) * (variant?.recipeMultiplier ?? 1)])) : undefined
               })(),
             },
@@ -852,10 +819,52 @@ function App() {
     )
   }
 
+  const addInventoryItem = (nextItem: Omit<InventoryItem, 'history'>) => {
+    const name = nextItem.name.trim()
+    const unit = nextItem.unit.trim()
+    if (
+      !name ||
+      !unit ||
+      !Number.isFinite(nextItem.stock) ||
+      !Number.isFinite(nextItem.alertThreshold) ||
+      !Number.isFinite(nextItem.unitCost) ||
+      nextItem.stock < 0 ||
+      nextItem.alertThreshold < 0 ||
+      nextItem.unitCost < 0
+    ) {
+      notify('Invalid inventory item', 'Enter a name, unit, and non-negative stock, threshold, and unit cost.')
+      return false
+    }
+    if (inventory.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      notify('Item already exists', `${name} is already in your inventory.`)
+      return false
+    }
+
+    const stock = Number(nextItem.stock.toFixed(2))
+    setInventory((currentInventory) => [
+      ...currentInventory,
+      {
+        name,
+        unit,
+        stock,
+        alertThreshold: Number(nextItem.alertThreshold.toFixed(2)),
+        unitCost: Number(nextItem.unitCost.toFixed(2)),
+        history: [{
+          id: crypto.randomUUID(),
+          date: new Date().toISOString(),
+          change: stock,
+          note: 'Initial stock',
+        }],
+      },
+    ])
+    notify('Inventory item added', `${name} is ready to track.`)
+    return true
+  }
+
   const getOrderConsumption = (order: Order | undefined, inventoryName: string) => {
     if (!order || order.status === 'cancelled') return 0
     return order.items.reduce((sum, orderItem) => {
-      const recipe = orderItem.recipe ?? ingredientUseMap[orderItem.name]
+      const recipe = orderItem.recipe
       return sum + (recipe?.[inventoryName] ?? 0) * orderItem.quantity
     }, 0)
   }
@@ -914,22 +923,21 @@ function App() {
     return true
   }
 
-  const printOrderDocument = (order: Order, mode: Exclude<PrintMode, null>) => {
-    if (mode === 'receipt' && order.status !== 'billed') {
+  const printOrderDocument = (order: Order) => {
+    if (order.status !== 'billed') {
       notify('Bill not generated', 'A customer receipt can only be printed after generating the bill.')
       return
     }
     setPrintOrder(order)
-    setPrintMode(mode)
+    setPrintMode('receipt')
   }
 
-  const printKot = () => {
+  const sendOrderToKitchen = () => {
     if (billFinalized) return
     const order = makeOrder('pending')
     if (!order) return
     if (!saveOrder(order, false)) return
-    notify('Kitchen ticket sent', `${order.number} · ${order.table}`)
-    printOrderDocument(order, 'kot')
+    notify('Order sent to kitchen', `${order.number} · ${order.table}. It is available on the kitchen display.`)
   }
 
   const createWaiterOrder = () => {
@@ -947,7 +955,7 @@ function App() {
     if (!window.confirm(`Generate and lock the bill for ${formatCurrency(order.total)}? You can mark it paid after receiving payment.`)) return
     if (!saveOrder(order, false)) return
     notify('Bill generated', `${order.number} · ${formatCurrency(order.total)}. Rates are now locked.`)
-    printOrderDocument(order, 'receipt')
+    printOrderDocument(order)
   }
 
   const markOrderPaid = () => {
@@ -1163,13 +1171,43 @@ function App() {
     )
 
     if (!match) {
-      notify('Incorrect login', 'Use one of the demo accounts from the login panel.')
+      notify('Incorrect login', 'Check your username and password or ask the restaurant owner.')
       return
     }
 
     setLoggedInUser(match)
     setScreen(match.role === 'owner' ? 'dashboard' : 'pos')
     notify('Welcome back', `${match.displayName} signed in.`)
+  }
+
+  const handleCreateFirstOwner = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (accounts.length > 0) {
+      notify('Owner account already exists', 'Sign in with the existing restaurant account.')
+      return
+    }
+
+    const username = firstOwnerForm.username.trim()
+    const password = firstOwnerForm.password
+    if (!username || password.length < 8) {
+      notify('Account details required', 'Enter a username and a password with at least 8 characters.')
+      return
+    }
+    if (password !== firstOwnerForm.confirmPassword) {
+      notify('Passwords do not match', 'Re-enter the same password in both fields.')
+      return
+    }
+
+    const owner: Account = {
+      username,
+      password,
+      role: 'owner',
+      displayName: firstOwnerForm.displayName.trim() || username,
+    }
+    setAccounts([owner])
+    setLoggedInUser(owner)
+    setScreen('dashboard')
+    notify('Owner account created', 'Your restaurant account is ready.')
   }
 
   const handleLogout = () => {
@@ -1221,6 +1259,20 @@ function App() {
     setAccounts((current) => current.filter((account) => account.username !== username))
   }
 
+  const handleChangeOwnPassword = (currentPassword: string, nextPassword: string) => {
+    if (!loggedInUser || !nextPassword.trim()) return false
+    const accountKey = loggedInUser.username.toLowerCase()
+    const currentAccount = accounts.find((account) => account.username.toLowerCase() === accountKey)
+    if (!currentAccount || currentAccount.password !== currentPassword) return false
+
+    const updatedAccount = { ...currentAccount, password: nextPassword }
+    setAccounts((current) => current.map((account) =>
+      account.username.toLowerCase() === accountKey ? updatedAccount : account,
+    ))
+    setLoggedInUser(updatedAccount)
+    return true
+  }
+
   const canViewScreen = (target: Screen) => !loggedInUser || allowedScreens[loggedInUser.role].includes(target)
 
   useEffect(() => {
@@ -1264,9 +1316,9 @@ function App() {
           </div>
 
           <div className="login-head">
-            <div className="eyebrow"><span className="eyebrow-dot" /> STAFF LOGIN</div>
-            <h1>Sign in to continue</h1>
-            <p>Online or offline — username and password are all you need.</p>
+            <div className="eyebrow"><span className="eyebrow-dot" /> {accounts.length ? 'STAFF LOGIN' : 'FIRST-TIME SETUP'}</div>
+            <h1>{accounts.length ? 'Sign in to continue' : 'Create the owner account'}</h1>
+            <p>{accounts.length ? 'Enter your restaurant username and password.' : 'Set up the restaurant owner login. No sample account is provided.'}</p>
           </div>
 
           {!licenseStatus.valid && (
@@ -1284,38 +1336,78 @@ function App() {
             </div>
           )}
 
-          {licenseStatus.valid && (
+          {licenseStatus.valid && accounts.length === 0 && (
+            <form className="login-form" onSubmit={handleCreateFirstOwner}>
+              <label>
+                <span>Owner name</span>
+                <input
+                  value={firstOwnerForm.displayName}
+                  onChange={(event) => setFirstOwnerForm((current) => ({ ...current, displayName: event.target.value }))}
+                  placeholder="Your name"
+                  autoComplete="name"
+                />
+              </label>
+              <label>
+                <span>Create username</span>
+                <input
+                  required
+                  value={firstOwnerForm.username}
+                  onChange={(event) => setFirstOwnerForm((current) => ({ ...current, username: event.target.value }))}
+                  placeholder="Choose a username"
+                  autoComplete="username"
+                />
+              </label>
+              <label>
+                <span>Create password</span>
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  value={firstOwnerForm.password}
+                  onChange={(event) => setFirstOwnerForm((current) => ({ ...current, password: event.target.value }))}
+                  placeholder="At least 8 characters"
+                  autoComplete="new-password"
+                />
+              </label>
+              <label>
+                <span>Confirm password</span>
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  value={firstOwnerForm.confirmPassword}
+                  onChange={(event) => setFirstOwnerForm((current) => ({ ...current, confirmPassword: event.target.value }))}
+                  placeholder="Enter password again"
+                  autoComplete="new-password"
+                />
+              </label>
+              <button type="submit" className="primary-button login-button">Create owner account</button>
+            </form>
+          )}
+
+          {licenseStatus.valid && accounts.length > 0 && (
             <form className="login-form" onSubmit={handleLogin}>
               <label>
                 <span>Username</span>
                 <input
+                  required
                   value={loginForm.username}
                   onChange={(event) => setLoginForm((current) => ({ ...current, username: event.target.value }))}
-                  placeholder="owner / cashier"
+                  placeholder="Enter username"
+                  autoComplete="username"
                 />
               </label>
               <label>
                 <span>Password</span>
                 <input
+                  required
                   type="password"
                   value={loginForm.password}
                   onChange={(event) => setLoginForm((current) => ({ ...current, password: event.target.value }))}
                   placeholder="Enter password"
+                  autoComplete="current-password"
                 />
               </label>
-
-              <div className="demo-accounts">
-                {accounts.map((account) => (
-                  <button
-                    key={account.username}
-                    type="button"
-                    className="demo-account"
-                    onClick={() => setLoginForm({ username: account.username, password: account.password })}
-                  >
-                    {account.displayName}
-                  </button>
-                ))}
-              </div>
 
               <button type="submit" className="primary-button login-button">Login</button>
             </form>
@@ -1463,6 +1555,7 @@ function App() {
           <InventoryPanel
             inventory={inventory}
             onAdjustInventory={(itemName, amount, note) => adjustInventory(itemName, amount, note)}
+            onAddInventoryItem={addInventoryItem}
           />
         ) : screen === 'kitchen' ? (
           <KitchenDisplay
@@ -1527,6 +1620,7 @@ function App() {
             settings={data.settings}
             accounts={accounts}
             tables={data.tables}
+            currentUsername={loggedInUser.username}
             canManageAccounts={loggedInUser.role === 'owner'}
             syncSettings={syncSettings}
             syncStatus={syncStatus}
@@ -1535,10 +1629,10 @@ function App() {
             pendingSyncSnapshot={pendingSyncSnapshot}
             onAddAccount={handleAddAccount}
             onDeleteAccount={handleDeleteAccount}
+            onChangeOwnPassword={handleChangeOwnPassword}
             onAddTable={addTableByName}
             onRemoveTable={removeTableByName}
             onSyncSettingsChange={setSyncSettings}
-            onSyncNow={() => { void syncNow() }}
             onSupabaseSignIn={connectSupabase}
             onSupabaseSignOut={disconnectSupabase}
             onResolveSyncConflict={(choice) => { void resolveSyncConflict(choice) }}
@@ -1971,10 +2065,10 @@ function App() {
                   ) : <button
                     className="kot-button"
                     type="button"
-                    onClick={printKot}
+                    onClick={sendOrderToKitchen}
                     disabled={cartCount === 0 || billFinalized}
                   >
-                    <Printer size={16} /> Print KOT &amp; send to kitchen
+                    <ChefHat size={16} /> Send order to kitchen
                   </button>}
                   {loggedInUser.role === 'cashier' && !billFinalized && <button className="bill-button" type="button" onClick={generateBill} disabled={cartCount === 0 || !data.activeOrderId} title={!data.activeOrderId ? 'Send the order to the kitchen first' : 'Generate and print the bill'}>
                     <span>{data.activeOrderId ? 'Generate bill & print' : 'Send order first'}</span><span>{formatCurrency(cartTotal)} <ArrowUpRight size={15} /></span>
@@ -2092,9 +2186,9 @@ function App() {
       )}
 
       {printOrder && (
-        <section className={`print-document ${printMode ?? ''}`} aria-label={printMode === 'kot' ? 'Kitchen order ticket' : 'Customer receipt'}>
+        <section className={`print-document ${printMode ?? ''}`} aria-label="Customer receipt">
           <div className="print-brand">{data.settings.restaurantName.toUpperCase()}</div>
-          <div className="print-subtitle">{printMode === 'kot' ? 'KITCHEN ORDER TICKET' : 'CUSTOMER RECEIPT'}</div>
+          <div className="print-subtitle">CUSTOMER RECEIPT</div>
           <div className="print-rule" />
           <div className="print-meta"><span>Order {printOrder.number}</span><span>{formatTime(printOrder.createdAt)}</span></div>
           <div className="print-meta"><span>{printOrder.orderType}</span><span>{printOrder.table}</span></div>
@@ -2102,20 +2196,16 @@ function App() {
           {printOrder.items.map((item) => (
             <div className="print-line" key={item.menuItemId}>
               <span>{item.quantity} × {item.name}</span>
-              {printMode === 'receipt' && <span>{formatCurrency(item.price * item.quantity)}</span>}
+              <span>{formatCurrency(item.price * item.quantity)}</span>
             </div>
           ))}
-          {printMode === 'receipt' && (
-            <>
-              <div className="print-rule" />
-              <div className="print-meta"><span>Subtotal</span><span>{formatCurrency(printOrder.subtotal)}</span></div>
-              {printOrder.discount > 0 && <div className="print-meta"><span>Discount</span><span>− {formatCurrency(printOrder.discount)}</span></div>}
-              {(printOrder.tax ?? 0) > 0 && <div className="print-meta"><span>Tax{printOrder.taxRate ? ` · ${printOrder.taxRate}%` : ''}</span><span>{formatCurrency(printOrder.tax ?? 0)}</span></div>}
-              <div className="print-total"><span>Total</span><strong>{formatCurrency(printOrder.total)}</strong></div>
-              {printOrder.status === 'paid' && <div className="print-meta"><span>Paid by</span><span>{printOrder.paymentMethod === 'Account' || printOrder.paymentMethod === 'Card' ? 'Bank' : printOrder.paymentMethod}</span></div>}
-              <p className="print-thanks">{data.thankYouMessage}</p>
-            </>
-          )}
+          <div className="print-rule" />
+          <div className="print-meta"><span>Subtotal</span><span>{formatCurrency(printOrder.subtotal)}</span></div>
+          {printOrder.discount > 0 && <div className="print-meta"><span>Discount</span><span>− {formatCurrency(printOrder.discount)}</span></div>}
+          {(printOrder.tax ?? 0) > 0 && <div className="print-meta"><span>Tax{printOrder.taxRate ? ` · ${printOrder.taxRate}%` : ''}</span><span>{formatCurrency(printOrder.tax ?? 0)}</span></div>}
+          <div className="print-total"><span>Total</span><strong>{formatCurrency(printOrder.total)}</strong></div>
+          {printOrder.status === 'paid' && <div className="print-meta"><span>Paid by</span><span>{printOrder.paymentMethod === 'Account' || printOrder.paymentMethod === 'Card' ? 'Bank' : printOrder.paymentMethod}</span></div>}
+          <p className="print-thanks">{data.thankYouMessage}</p>
         </section>
       )}
     </div>
@@ -2196,12 +2286,42 @@ function KitchenDisplay({
   )
 }
 
-function InventoryPanel({ inventory, onAdjustInventory }: { inventory: InventoryItem[]; onAdjustInventory: (name: string, amount: number, note: string) => void }) {
+function InventoryPanel({
+  inventory,
+  onAdjustInventory,
+  onAddInventoryItem,
+}: {
+  inventory: InventoryItem[]
+  onAdjustInventory: (name: string, amount: number, note: string) => void
+  onAddInventoryItem: (item: Omit<InventoryItem, 'history'>) => boolean
+}) {
   const [quantities, setQuantities] = useState<Record<string, string>>({})
   const [showLowStockOnly, setShowLowStockOnly] = useState(false)
+  const [newItem, setNewItem] = useState({ name: '', unit: 'kg', stock: '0', alertThreshold: '1', unitCost: '0' })
+  const [addItemError, setAddItemError] = useState('')
   const lowStock = inventory.filter((item) => item.stock <= item.alertThreshold)
   const totalStockValue = inventory.reduce((sum, item) => sum + item.stock * item.unitCost, 0)
   const visibleInventory = showLowStockOnly ? lowStock : inventory
+  const addItem = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const name = newItem.name.trim()
+    const unit = newItem.unit.trim()
+    const stock = Number(newItem.stock)
+    const alertThreshold = Number(newItem.alertThreshold)
+    const unitCost = Number(newItem.unitCost)
+    if (!name || !unit || ![stock, alertThreshold, unitCost].every(Number.isFinite) || stock < 0 || alertThreshold < 0 || unitCost < 0) {
+      setAddItemError('Enter an item name and unit, with valid non-negative quantities and cost.')
+      return
+    }
+    if (inventory.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      setAddItemError('An inventory item with this name already exists.')
+      return
+    }
+    if (onAddInventoryItem({ name, unit, stock, alertThreshold, unitCost })) {
+      setNewItem({ name: '', unit: 'kg', stock: '0', alertThreshold: '1', unitCost: '0' })
+      setAddItemError('')
+    }
+  }
 
   return (
     <section className="screen-content">
@@ -2230,6 +2350,41 @@ function InventoryPanel({ inventory, onAdjustInventory }: { inventory: Inventory
           <strong>{lowStock.length}</strong>
         </button>
       </div>
+
+      <form className="panel form-panel inventory-add-panel" onSubmit={addItem}>
+        <div className="panel-heading-row">
+          <div>
+            <h2>Add inventory item</h2>
+            <p>Create a new ingredient or supply to track its stock and value.</p>
+          </div>
+        </div>
+        <div className="form-grid">
+          <label className="full-span">
+            <span>Item name</span>
+            <input required maxLength={60} value={newItem.name} onChange={(event) => setNewItem((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. Yogurt" />
+          </label>
+          <label>
+            <span>Unit</span>
+            <input required maxLength={16} value={newItem.unit} onChange={(event) => setNewItem((current) => ({ ...current, unit: event.target.value }))} placeholder="kg, L, pcs" />
+          </label>
+          <label>
+            <span>Starting stock</span>
+            <input required type="number" min="0" step="0.01" value={newItem.stock} onChange={(event) => setNewItem((current) => ({ ...current, stock: event.target.value }))} />
+          </label>
+          <label>
+            <span>Low-stock alert at</span>
+            <input required type="number" min="0" step="0.01" value={newItem.alertThreshold} onChange={(event) => setNewItem((current) => ({ ...current, alertThreshold: event.target.value }))} />
+          </label>
+          <label>
+            <span>Cost per unit (Rs)</span>
+            <input required type="number" min="0" step="0.01" value={newItem.unitCost} onChange={(event) => setNewItem((current) => ({ ...current, unitCost: event.target.value }))} />
+          </label>
+        </div>
+        <div className="settings-actions">
+          <button className="primary-button" type="submit"><Plus size={15} /> Add inventory item</button>
+        </div>
+        {addItemError && <p className="sync-message error" role="alert">{addItemError}</p>}
+      </form>
 
       <div className="inventory-grid">
         {visibleInventory.length === 0 ? (
@@ -2782,6 +2937,7 @@ function SettingsPanel({
   settings,
   accounts,
   tables,
+  currentUsername,
   canManageAccounts,
   syncSettings,
   syncStatus,
@@ -2790,10 +2946,10 @@ function SettingsPanel({
   pendingSyncSnapshot,
   onAddAccount,
   onDeleteAccount,
+  onChangeOwnPassword,
   onAddTable,
   onRemoveTable,
   onSyncSettingsChange,
-  onSyncNow,
   onSupabaseSignIn,
   onSupabaseSignOut,
   onResolveSyncConflict,
@@ -2802,6 +2958,7 @@ function SettingsPanel({
   settings: RestaurantSettings
   accounts: Account[]
   tables: string[]
+  currentUsername: string
   canManageAccounts: boolean
   syncSettings: SyncSettings
   syncStatus: 'idle' | 'syncing' | 'synced' | 'conflict' | 'error'
@@ -2810,10 +2967,10 @@ function SettingsPanel({
   pendingSyncSnapshot: SyncSnapshot | null
   onAddAccount: (next: Account) => void
   onDeleteAccount: (username: string) => void
+  onChangeOwnPassword: (currentPassword: string, nextPassword: string) => boolean
   onAddTable: (tableName: string) => boolean
   onRemoveTable: (tableName: string) => void
   onSyncSettingsChange: (settings: SyncSettings) => void
-  onSyncNow: () => void
   onSupabaseSignIn: (email: string, password: string) => Promise<void>
   onSupabaseSignOut: () => Promise<void>
   onResolveSyncConflict: (choice: 'server' | 'device') => void
@@ -2833,6 +2990,32 @@ function SettingsPanel({
   const [supabaseCredentials, setSupabaseCredentials] = useState({ email: '', password: '' })
   const [supabaseAuthError, setSupabaseAuthError] = useState('')
   const [supabaseAuthBusy, setSupabaseAuthBusy] = useState(false)
+  const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' })
+  const [passwordError, setPasswordError] = useState('')
+  const [passwordSaved, setPasswordSaved] = useState(false)
+  const syncConfigured = syncSettings.provider === 'local'
+    ? Boolean(syncSettings.accessToken.trim())
+    : Boolean(syncSettings.supabaseUrl.trim() && syncSettings.supabaseAnonKey.trim())
+  const syncStatusLabel = syncStatus === 'syncing'
+    ? 'Updating devices'
+    : syncStatus === 'synced'
+      ? 'Devices up to date'
+      : syncStatus === 'conflict'
+        ? 'Changes need review'
+        : syncStatus === 'error'
+          ? 'Connection needs attention'
+          : syncConfigured
+            ? 'Waiting to update'
+            : 'This device only'
+  const syncStatusText = syncStatus === 'synced'
+    ? 'Your restaurant data is up to date across connected devices.'
+    : syncStatus === 'conflict'
+      ? 'Saved data differs between this device and the cloud. Choose which copy to keep below.'
+      : syncStatus === 'error'
+        ? 'Data is still saved on this device. The owner can review the connection settings.'
+        : syncConfigured
+          ? 'Changes are saved here and update connected devices automatically when online.'
+          : 'Changes are saved on this device. Set up a connection to share them with other devices.'
 
   useEffect(() => {
     setSettingsDraft(settings)
@@ -2847,6 +3030,30 @@ function SettingsPanel({
       displayName: form.displayName.trim() || form.username.trim(),
     })
     setForm({ username: '', password: '', role: 'cashier', displayName: '' })
+  }
+
+  const changeOwnPassword = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setPasswordError('')
+    setPasswordSaved(false)
+    if (!passwordForm.current || !passwordForm.next.trim()) {
+      setPasswordError('Enter your current password and a new password.')
+      return
+    }
+    if (passwordForm.next !== passwordForm.confirm) {
+      setPasswordError('The new passwords do not match.')
+      return
+    }
+    if (passwordForm.next === passwordForm.current) {
+      setPasswordError('Choose a password different from your current password.')
+      return
+    }
+    if (!onChangeOwnPassword(passwordForm.current, passwordForm.next)) {
+      setPasswordError('Current password is incorrect. No account was changed.')
+      return
+    }
+    setPasswordForm({ current: '', next: '', confirm: '' })
+    setPasswordSaved(true)
   }
 
   return (
@@ -2901,162 +3108,154 @@ function SettingsPanel({
         <div className="panel form-panel settings-panel">
           <div className="panel-heading-row">
             <div>
-              <h2><Cloud size={18} /> Offline-first device sync</h2>
-              <p>Data stays on this device and syncs to your restaurant server when connected.</p>
+              <h2><Cloud size={18} /> Automatic data updates</h2>
+              <p>Your orders and restaurant changes are saved on this device.</p>
             </div>
             <span className={`sync-status-pill ${syncStatus}`}>
               {syncStatus === 'syncing' ? <RefreshCw size={13} className="sync-spin" /> : <span className="sync-status-dot" />}
-              {syncStatus === 'synced' ? 'Synced' : syncStatus === 'conflict' ? 'Needs review' : syncStatus === 'error' ? 'Connection issue' : syncStatus === 'syncing' ? 'Syncing' : 'Offline ready'}
+              {syncStatusLabel}
             </span>
           </div>
-          <div className="form-grid">
-            <label>
-              <span>Sync provider</span>
-              <select
-                value={syncSettings.provider}
-                onChange={(event) => onSyncSettingsChange({
-                  ...syncSettings,
-                  provider: event.target.value === 'supabase' ? 'supabase' : 'local',
-                })}
-              >
-                <option value="local">Restaurant PC server (LAN)</option>
-                <option value="supabase">Supabase cloud</option>
-              </select>
-            </label>
-            {syncSettings.provider === 'local' ? (
-              <>
-                <label>
-                  <span>Server address</span>
-                  <input
-                    value={syncSettings.serverUrl}
-                    onChange={(event) => onSyncSettingsChange({ ...syncSettings, serverUrl: event.target.value })}
-                    placeholder="/api"
-                    autoComplete="url"
-                  />
-                </label>
-                <label className="full-span">
-                  <span>Sync access token</span>
-                  <input
-                    value={syncSettings.accessToken}
-                    onChange={(event) => onSyncSettingsChange({ ...syncSettings, accessToken: event.target.value })}
-                    placeholder="Paste token from the restaurant PC"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </label>
-              </>
-            ) : (
-              <>
-                <label className="full-span">
-                  <span>Supabase project URL</span>
-                  <input
-                    value={syncSettings.supabaseUrl}
-                    onChange={(event) => onSyncSettingsChange({ ...syncSettings, supabaseUrl: event.target.value })}
-                    placeholder="https://your-project.supabase.co"
-                    autoComplete="url"
-                  />
-                </label>
-                <label className="full-span">
-                  <span>Supabase publishable / anon key</span>
-                  <input
-                    type="password"
-                    value={syncSettings.supabaseAnonKey}
-                    onChange={(event) => onSyncSettingsChange({ ...syncSettings, supabaseAnonKey: event.target.value })}
-                    placeholder="sb_publishable_... or legacy anon key"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </label>
-              </>
-            )}
-          </div>
-          {syncSettings.provider === 'supabase' && (
-            <div className="supabase-connect-panel">
-              {supabaseUserEmail ? (
-                <div className="settings-actions">
-                  <span className="sync-status-pill synced">Signed in · {supabaseUserEmail}</span>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={supabaseAuthBusy}
-                    onClick={() => {
+          <p className={`sync-message ${syncStatus}`}>{syncStatusText}</p>
+          {canManageAccounts && <details className="sync-advanced">
+            <summary>Owner connection settings</summary>
+            <div className="form-grid">
+              <label>
+                <span>Connection type</span>
+                <select
+                  value={syncSettings.provider}
+                  onChange={(event) => onSyncSettingsChange({
+                    ...syncSettings,
+                    provider: event.target.value === 'supabase' ? 'supabase' : 'local',
+                  })}
+                >
+                  <option value="local">Restaurant PC network</option>
+                  <option value="supabase">Cloud account</option>
+                </select>
+              </label>
+              {syncSettings.provider === 'local' ? (
+                <>
+                  <label>
+                    <span>PC server address</span>
+                    <input
+                      value={syncSettings.serverUrl}
+                      onChange={(event) => onSyncSettingsChange({ ...syncSettings, serverUrl: event.target.value })}
+                      placeholder="/api"
+                      autoComplete="url"
+                    />
+                  </label>
+                  <label className="full-span">
+                    <span>Connection code</span>
+                    <input
+                      value={syncSettings.accessToken}
+                      onChange={(event) => onSyncSettingsChange({ ...syncSettings, accessToken: event.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label className="full-span">
+                    <span>Cloud address</span>
+                    <input
+                      value={syncSettings.supabaseUrl}
+                      onChange={(event) => onSyncSettingsChange({ ...syncSettings, supabaseUrl: event.target.value })}
+                      placeholder="https://your-project.supabase.co"
+                      autoComplete="url"
+                    />
+                  </label>
+                  <label className="full-span">
+                    <span>Public cloud key</span>
+                    <input
+                      type="password"
+                      value={syncSettings.supabaseAnonKey}
+                      onChange={(event) => onSyncSettingsChange({ ...syncSettings, supabaseAnonKey: event.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+            {syncSettings.provider === 'supabase' && (
+              <div className="supabase-connect-panel">
+                {supabaseUserEmail ? (
+                  <div className="settings-actions">
+                    <span className="sync-status-pill synced">Connected · {supabaseUserEmail}</span>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={supabaseAuthBusy}
+                      onClick={() => {
+                        setSupabaseAuthBusy(true)
+                        setSupabaseAuthError('')
+                        void onSupabaseSignOut()
+                          .catch((error: unknown) => setSupabaseAuthError(error instanceof Error ? error.message : 'Could not sign out.'))
+                          .finally(() => setSupabaseAuthBusy(false))
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    className="form-grid"
+                    onSubmit={(event) => {
+                      event.preventDefault()
                       setSupabaseAuthBusy(true)
                       setSupabaseAuthError('')
-                      void onSupabaseSignOut()
-                        .catch((error: unknown) => setSupabaseAuthError(error instanceof Error ? error.message : 'Could not sign out.'))
+                      void onSupabaseSignIn(supabaseCredentials.email, supabaseCredentials.password)
+                        .then(() => setSupabaseCredentials((current) => ({ ...current, password: '' })))
+                        .catch((error: unknown) => setSupabaseAuthError(error instanceof Error ? error.message : 'Could not connect the cloud account.'))
                         .finally(() => setSupabaseAuthBusy(false))
                     }}
                   >
-                    Sign out
-                  </button>
-                </div>
-              ) : (
-                <form
-                  className="form-grid"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    setSupabaseAuthBusy(true)
-                    setSupabaseAuthError('')
-                    void onSupabaseSignIn(supabaseCredentials.email, supabaseCredentials.password)
-                      .then(() => setSupabaseCredentials((current) => ({ ...current, password: '' })))
-                      .catch((error: unknown) => setSupabaseAuthError(error instanceof Error ? error.message : 'Supabase sign-in failed.'))
-                      .finally(() => setSupabaseAuthBusy(false))
-                  }}
-                >
-                  <label>
-                    <span>Supabase account email</span>
-                    <input
-                      type="email"
-                      required
-                      value={supabaseCredentials.email}
-                      onChange={(event) => setSupabaseCredentials({ ...supabaseCredentials, email: event.target.value })}
-                      autoComplete="username"
-                    />
-                  </label>
-                  <label>
-                    <span>Supabase account password</span>
-                    <input
-                      type="password"
-                      required
-                      value={supabaseCredentials.password}
-                      onChange={(event) => setSupabaseCredentials({ ...supabaseCredentials, password: event.target.value })}
-                      autoComplete="current-password"
-                    />
-                  </label>
-                  <div className="settings-actions full-span">
-                    <button className="primary-button" type="submit" disabled={supabaseAuthBusy || !syncSettings.supabaseUrl.trim() || !syncSettings.supabaseAnonKey.trim()}>
-                      <Cloud size={15} /> Sign in to Supabase
-                    </button>
-                  </div>
-                </form>
-              )}
-              {supabaseAuthError && <p className="sync-message error" role="alert">{supabaseAuthError}</p>}
-              <div className="settings-note">
-                Use a Supabase Auth account approved for this restaurant. The publishable/anon key is intended for clients only when the database RLS policies are installed. Never enter a Supabase secret or service_role key here.
+                    <label>
+                      <span>Cloud account email</span>
+                      <input
+                        type="email"
+                        required
+                        value={supabaseCredentials.email}
+                        onChange={(event) => setSupabaseCredentials({ ...supabaseCredentials, email: event.target.value })}
+                        autoComplete="username"
+                      />
+                    </label>
+                    <label>
+                      <span>Cloud account password</span>
+                      <input
+                        type="password"
+                        required
+                        value={supabaseCredentials.password}
+                        onChange={(event) => setSupabaseCredentials({ ...supabaseCredentials, password: event.target.value })}
+                        autoComplete="current-password"
+                      />
+                    </label>
+                    <div className="settings-actions full-span">
+                      <button className="primary-button" type="submit" disabled={supabaseAuthBusy || !syncSettings.supabaseUrl.trim() || !syncSettings.supabaseAnonKey.trim()}>
+                        <Cloud size={15} /> Connect cloud account
+                      </button>
+                    </div>
+                  </form>
+                )}
+                {supabaseAuthError && <p className="sync-message error" role="alert">{supabaseAuthError}</p>}
               </div>
-            </div>
-          )}
-          <p className={`sync-message ${syncStatus}`}>{syncMessage}</p>
-          <div className="settings-actions">
-            <button type="button" className="primary-button" onClick={onSyncNow} disabled={syncStatus === 'syncing'}>
-              <RefreshCw size={15} /> Sync now
-            </button>
+            )}
+            {syncMessage && <p className={`sync-message ${syncStatus}`}>{syncMessage}</p>}
             {pendingSyncSnapshot && (
-              <>
+              <div className="settings-actions sync-resolution">
+                <span>This device and saved cloud data differ. Choose which version to keep:</span>
                 {pendingSyncSnapshot.payload && (
                   <button type="button" className="secondary-button" onClick={() => onResolveSyncConflict('server')}>
-                    Use server copy on this device
+                    Use saved online data
                   </button>
                 )}
                 <button type="button" className="secondary-button" onClick={() => onResolveSyncConflict('device')}>
-                  Replace server with this device
+                  Use this device’s data everywhere
                 </button>
-              </>
+              </div>
             )}
-          </div>
-          {syncSettings.provider === 'local' && <div className="settings-note">
-            Run the desktop app on the restaurant PC, then use its local network address on other devices. Copy the access token from <code>data/sync-token.txt</code> in the server app-data folder (or the project data folder when developing). This option is for a trusted local network, not the public internet.
-          </div>}
+          </details>}
         </div>
 
         <div className="panel form-panel settings-panel">
@@ -3100,6 +3299,48 @@ function SettingsPanel({
           </div>
           {settingsError && <p className="sync-message error" role="alert">{settingsError}</p>}
           <div className="settings-note">Fixed branding remains: “Developed by Devqueld AI” on all app screens and login, and is never editable.</div>
+        </div>
+
+        <div className="panel form-panel settings-panel">
+          <h2>Change my password</h2>
+          <p>Signed in as <strong>{currentUsername}</strong>. This changes only your account password.</p>
+          <form className="form-grid" onSubmit={changeOwnPassword}>
+            <label>
+              <span>Current password</span>
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                value={passwordForm.current}
+                onChange={(event) => setPasswordForm((current) => ({ ...current, current: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>New password</span>
+              <input
+                type="password"
+                required
+                autoComplete="new-password"
+                value={passwordForm.next}
+                onChange={(event) => setPasswordForm((current) => ({ ...current, next: event.target.value }))}
+              />
+            </label>
+            <label className="full-span">
+              <span>Confirm new password</span>
+              <input
+                type="password"
+                required
+                autoComplete="new-password"
+                value={passwordForm.confirm}
+                onChange={(event) => setPasswordForm((current) => ({ ...current, confirm: event.target.value }))}
+              />
+            </label>
+            <div className="settings-actions full-span">
+              <button className="primary-button" type="submit">Update my password</button>
+            </div>
+          </form>
+          {passwordError && <p className="sync-message error" role="alert">{passwordError}</p>}
+          {passwordSaved && <p className="sync-message synced" role="status">Your password was updated for this account only.</p>}
         </div>
 
         {canManageAccounts && <div className="panel form-panel settings-panel">

@@ -12,6 +12,14 @@ Offline-first restaurant POS and management app with local storage, a SQLite syn
 
 The app remains usable when offline. IndexedDB and local storage remain the local working copy; changes are sent to the server when connectivity returns. The server keeps a versioned snapshot in `restaurant.sqlite`. If two devices change data from the same revision, the app pauses automatic sync and asks whether to use the server copy or the current device copy.
 
+## First launch for the restaurant
+
+- There are no pre-filled staff accounts, menu items, ingredients, tables, orders, or expenses. After license activation, create the restaurant's first Owner username and password on the login screen. Add the Cashier account from Settings.
+- Enter the real tables, menu prices, recipes, opening stock, and ingredient costs before using POS or profit reports.
+- This release performs a one-time reset of existing device-local test data and app accounts. It preserves the license and connection settings. It does not silently erase the cloud snapshot: if cloud data differs after the reset, the Owner chooses whether to keep the online copy or start fresh across devices.
+- Staff accounts are stored per device and are not part of cloud sync. Create the required Owner/Cashier account on each device.
+- The installed mobile app name is **Zaiqa**. If an older name remains on the home screen, remove the old PWA shortcut and install it again after the update.
+
 ## Supabase cloud sync
 
 The app can use Supabase as its shared snapshot server so the desktop app and mobile PWA can sync over different internet connections. The local PC server remains available as the default option. Supabase stores one versioned JSON snapshot containing restaurant data and inventory; each device continues to keep its own offline working copy. Updates are polled every 30 seconds, and simultaneous edits are surfaced as a conflict instead of silently overwriting one another.
@@ -27,16 +35,16 @@ The app can use Supabase as its shared snapshot server so the desktop app and mo
    where lower(email) = lower('owner@example.com')
    on conflict (user_id) do update set role = excluded.role;
    ```
-5. In each app's Settings, choose **Supabase cloud**, enter the Project URL and **publishable** (or legacy `anon`) key, then sign in with the staff user's Supabase Auth email and password.
+5. In the Owner's **Connection settings**, choose **Cloud account**, enter the cloud address and **publishable** (or legacy `anon`) key, then sign in with the restaurant's Supabase Auth email and password.
 6. On the first device, if the cloud snapshot is empty, choose **Replace server with this device** to upload its local restaurant data. On other devices, choose **Use server copy on this device** when asked to pair, so they start with the same data.
 7. For mobile access, host/serve the PWA over HTTPS, install it from the phone's browser, and configure the same Supabase project and a member account there.
 
-Never put a Supabase `service_role` or secret key in this app. The publishable/anon key is intended for client apps only because the schema requires an authenticated user and RLS membership for snapshot access. Keep staff accounts restricted and back up the Supabase database. Supabase sign-in is currently separate from the app's local owner/cashier login; local demo account management is not a security boundary for cloud data.
+Never put a Supabase `service_role` or secret key in this app. The publishable/anon key is intended for client apps only because the schema requires an authenticated user and RLS membership for snapshot access. Keep staff accounts restricted and back up the Supabase database. Supabase sign-in is separate from the app's local Owner/Cashier login; only users listed in `restaurant_members` can access the cloud snapshot.
 
 ## Cashier and order workflow
 
 - Only owner and cashier accounts are enabled. Cashiers select a dine-in table before ordering, or choose takeaway/delivery without a table.
-- Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order. The order is saved locally and recipe stock is deducted once.
+- Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order to the kitchen display. Sending an order does not print; only **Generate bill & print** prints a customer receipt.
 - **Generate bill & print** saves the final prices, discount, and optional tax percentage and locks them. After payment is received, the cashier selects Cash, Easypaisa, or Bank and presses **Mark paid**. Only paid orders are included in revenue and payment reports.
 - Recent and report order rows are clickable. Paid orders show an “Already paid” notice; only **Generate bill & print** prints a customer receipt. Unpaid orders open in the POS with a **Mark paid** action.
 - Takeaway and delivery buttons show their unpaid order lists. Dine-in orders remain available from their reserved table until paid or cancelled.
@@ -48,7 +56,7 @@ Never put a Supabase `service_role` or secret key in this app. The publishable/a
 
 - When adding a menu item, optional Half and Full prices create click-to-order serving-size cards. The recipe editor accepts ingredient amounts per full serving; Half uses half of those amounts.
 - Menu categories can be typed while adding a dish. Existing category names are reused regardless of letter case; new names create new POS categories.
-- Default menu recipes are estimates. Set the actual recipes and opening stock before using inventory figures for purchasing or service decisions. Items without a recipe do not deduct ingredients.
+- New menu items have no default recipe. Set the restaurant's actual recipes and opening stock before using inventory figures for purchasing or service decisions. Items without a recipe do not deduct ingredients.
 - Inventory deductions occur when an order is sent to the kitchen. Orders are blocked if their recipe would drive tracked stock below zero. Inventory cost and estimated profit use saved menu-item cost estimates.
 - Inventory can also be adjusted manually by adding stock, recording ingredient use, or setting a corrected stock count. Manual adjustments are kept in stock history.
 - Cashiers can edit an item’s cart rate and discount before generating the bill; the generated bill freezes those prices and discount.
@@ -90,6 +98,6 @@ Use the local SQLite server for a trusted restaurant LAN, or configure Supabase 
 
 The backend creates `data/sync-token.txt` on first launch. Keep the token and SQLite database private, and back up the database regularly. Staff accounts remain local to each device; the sync service shares restaurant data and inventory, not account credentials or the active POS cart.
 
-Financial values are estimates until the restaurant enters accurate opening stock, recipes, and item costs. New installations start without pre-filled expense records; do not treat sample menu costs or inventory balances as audited accounting data.
+Financial values are estimates until the restaurant enters accurate opening stock, recipes, and item costs. New installations start with blank operating data; do not treat estimates as audited accounting data.
 
 Windows packages are currently unsigned. Windows SmartScreen or an organization’s application-control policy may prevent running them; obtain a trusted code-signing certificate and have the device administrator approve the app for production deployment.

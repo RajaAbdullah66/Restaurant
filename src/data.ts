@@ -140,36 +140,19 @@ export type RestaurantData = {
 
 export const defaultRestaurantSettings: RestaurantSettings = {
   restaurantName: 'Zaiqa Restaurant Gahri Habibullah',
-  address: 'Gahri Habibullah, Pakistan',
-  phone: '+92 300 1234567',
+  address: '',
+  phone: '',
   shift: 'Morning',
   printerSize: '80mm',
-  cashierSubmittedAmount: 25000,
+  cashierSubmittedAmount: 0,
   thankYouMessage: 'Shukriya, dobara tashreef layein!',
 }
 
 export const defaultExpenses: Expense[] = []
 
 export const initialRestaurantData: RestaurantData = {
-  tables: Array.from({ length: 6 }, (_, index) => `Table ${index + 1}`),
-  menu: [
-    { id: 'halwa-puri', name: 'Halwa Puri', category: 'Breakfast', price: 480, unitCost: 185, emoji: '🥘', available: true },
-    { id: 'anda-paratha', name: 'Anda Paratha', category: 'Breakfast', price: 320, unitCost: 112, emoji: '🍳', available: true },
-    { id: 'nashta-platter', name: 'Nashta Platter', category: 'Breakfast', price: 790, unitCost: 315, emoji: '🍽️', available: true },
-    { id: 'chicken-karahi', name: 'Chicken Karahi', category: 'Karahi', price: 1850, unitCost: 850, emoji: '🍲', available: true },
-    { id: 'mutton-karahi', name: 'Mutton Karahi', category: 'Karahi', price: 2950, unitCost: 1540, emoji: '🍛', available: true },
-    { id: 'white-karahi', name: 'White Karahi', category: 'Karahi', price: 2150, unitCost: 980, emoji: '🥘', available: true },
-    { id: 'bbq-platter', name: 'BBQ Family Platter', category: 'Platter', price: 3290, unitCost: 1460, emoji: '🍱', available: true },
-    { id: 'tikka-platter', name: 'Chicken Tikka Platter', category: 'Platter', price: 1690, unitCost: 710, emoji: '🍗', available: true },
-    { id: 'malai-boti', name: 'Malai Boti', category: 'BBQ', price: 890, unitCost: 370, emoji: '🍢', available: true },
-    { id: 'seekh-kebab', name: 'Seekh Kebab', category: 'BBQ', price: 690, unitCost: 285, emoji: '🥙', available: true },
-    { id: 'chicken-tikka', name: 'Chicken Tikka', category: 'BBQ', price: 790, unitCost: 335, emoji: '🍗', available: true },
-    { id: 'mint-margarita', name: 'Mint Margarita', category: 'Drinks', price: 390, unitCost: 105, emoji: '🍹', available: true },
-    { id: 'mango-lassi', name: 'Mango Lassi', category: 'Drinks', price: 350, unitCost: 130, emoji: '🥤', available: true },
-    { id: 'doodh-patti', name: 'Doodh Patti Chai', category: 'Drinks', price: 180, unitCost: 52, emoji: '☕', available: true },
-    { id: 'butter-naan', name: 'Butter Naan', category: 'Sides', price: 100, unitCost: 34, emoji: '🫓', available: true },
-    { id: 'fresh-salad', name: 'Fresh Salad', category: 'Sides', price: 180, unitCost: 60, emoji: '🥗', available: true },
-  ],
+  tables: [],
+  menu: [],
   orders: [],
   closings: [],
   cart: [],

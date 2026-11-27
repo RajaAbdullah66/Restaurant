@@ -4,6 +4,7 @@ import { defaultRestaurantSettings, initialRestaurantData, type RestaurantData }
 const databaseName = 'mehfil-restaurant'
 const storeName = 'workspace'
 const recordKey = 'restaurant-data'
+export const clientDataResetKey = 'zaiqa-client-data-reset-v1'
 
 interface RestaurantDatabase extends DBSchema {
   workspace: {
@@ -19,6 +20,28 @@ const database = openDB<RestaurantDatabase>(databaseName, 1, {
 })
 
 let writeQueue: Promise<void> = Promise.resolve()
+
+export async function prepareClientDataReset(): Promise<void> {
+  if (window.localStorage.getItem(clientDataResetKey) === 'done') return
+
+  await saveRestaurantData(initialRestaurantData)
+  window.localStorage.removeItem('mehfil-accounts')
+  window.localStorage.removeItem('mehfil-inventory')
+  const syncStateKeys: string[] = []
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+    if (key && (
+      key === 'mehfil-sync-revision' ||
+      key === 'mehfil-sync-fingerprint' ||
+      key.startsWith('mehfil-sync-revision-supabase-') ||
+      key.startsWith('mehfil-sync-fingerprint-supabase-')
+    )) {
+      syncStateKeys.push(key)
+    }
+  }
+  syncStateKeys.forEach((key) => window.localStorage.removeItem(key))
+  window.localStorage.setItem(clientDataResetKey, 'done')
+}
 
 export async function loadRestaurantData(): Promise<RestaurantData> {
   const db = await database
