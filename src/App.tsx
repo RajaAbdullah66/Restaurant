@@ -11,6 +11,7 @@ import {
   Clock3,
   Coffee,
   CreditCard,
+  Landmark,
   Cloud,
   Flame,
   LayoutDashboard,
@@ -139,6 +140,28 @@ function localDateKey(date: Date) {
   return `${year}-${month}-${day}`
 }
 
+function round2(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100
+}
+
+function formatNumber(value: number) {
+  return round2(value).toLocaleString('en-PK', { maximumFractionDigits: 2 })
+}
+
+function recipeForSelection(menuItemId: string, menu: MenuItem[]) {
+  const [baseId, variantId] = menuItemId.split('::')
+  const base = menu.find((item) => item.id === baseId)
+  const variant = base?.variants?.find((item) => item.id === variantId)
+  const recipe = base?.recipe ?? ingredientUseMap[base?.name ?? '']
+  if (!recipe) return undefined
+  return Object.fromEntries(
+    Object.entries(recipe).map(([name, amount]) => [
+      name,
+      round2(Number(amount ?? 0) * (variant?.recipeMultiplier ?? 1)),
+    ]),
+  )
+}
+
 function formatCurrency(value: number) {
   return `Rs ${Math.round(value).toLocaleString('en-PK')}`
 }
@@ -260,7 +283,7 @@ function App() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [category, setCategory] = useState('All items')
   const [search, setSearch] = useState('')
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Card'>('Cash')
+  const [paymentMethod, setPaymentMethod] = useState<NonNullable<Order['paymentMethod']>>('Cash')
   const [toast, setToast] = useState<Toast>(null)
   const [printMode, setPrintMode] = useState<PrintMode>(null)
   const [printOrder, setPrintOrder] = useState<Order | null>(null)
@@ -271,7 +294,11 @@ function App() {
   const [pendingSyncSnapshot, setPendingSyncSnapshot] = useState<SyncSnapshot | null>(null)
   const [showAddTable, setShowAddTable] = useState(false)
   const [newTableName, setNewTableName] = useState('')
+  const [notificationOpen, setNotificationOpen] = useState(false)
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null)
   const syncBusy = useRef(false)
+  const syncAgain = useRef(false)
+  const syncNowRef = useRef<() => void>(() => {})
   const latestSyncPayload = useRef<SyncPayload | null>(null)
 
   useEffect(() => {
@@ -325,11 +352,12 @@ function App() {
       return
     }
 
+    const remoteOrders = payload.restaurantData.orders ?? []
     setData((current) => ({
       ...payload.restaurantData,
       tables: payload.restaurantData.tables ?? initialRestaurantData.tables,
       closings: payload.restaurantData.closings ?? [],
-      orders: (payload.restaurantData.orders ?? []).map((order) => ({
+      orders: remoteOrders.map((order) => ({
         ...order,
         shift: order.shift ?? payload.restaurantData.settings?.shift ?? 'Morning',
       })),
@@ -337,7 +365,9 @@ function App() {
       orderType: current.orderType,
       selectedTable: current.selectedTable,
       discount: current.discount,
-      activeOrderId: current.activeOrderId,
+      activeOrderId: remoteOrders.some((order) => order.id === current.activeOrderId)
+        ? current.activeOrderId
+        : null,
     }))
     setInventory(payload.inventory)
     window.localStorage.setItem('mehfil-sync-revision', String(snapshot.revision))
@@ -357,7 +387,10 @@ function App() {
   }, [syncSettings])
 
   const syncNow = useCallback(async () => {
-    if (syncBusy.current) return
+    if (syncBusy.current) {
+      syncAgain.current = true
+      return
+    }
     if (!syncSettings.accessToken.trim()) {
       setSyncStatus('idle')
       setSyncMessage('Enter the sync access token in Settings to connect this device.')
@@ -413,8 +446,16 @@ function App() {
       }
     } finally {
       syncBusy.current = false
+      if (syncAgain.current) {
+        syncAgain.current = false
+        window.setTimeout(() => syncNowRef.current(), 400)
+      }
     }
   }, [sendLocalSnapshot, syncSettings])
+
+  useEffect(() => {
+    syncNowRef.current = () => { void syncNow() }
+  }, [syncNow])
 
   const resolveSyncConflict = async (choice: 'server' | 'device') => {
     const snapshot = pendingSyncSnapshot
@@ -553,7 +594,7 @@ function App() {
     : [item]), [data.menu])
   const cartSubtotal = data.cart.reduce((sum, entry) => {
     const item = menuSelections.find((menuItem) => menuItem.id === entry.menuItemId)
-    return sum + (item?.price ?? 0) * entry.quantity
+    return sum + (entry.price ?? item?.price ?? 0) * entry.quantity
   }, 0)
   const discount = Math.min(Math.max(0, data.discount), cartSubtotal)
   const cartTotal = cartSubtotal - discount
@@ -570,6 +611,14 @@ function App() {
     return ordersByTable
   }, [data.orders, data.tables])
   const occupiedTableCount = activeTableOrders.size
+  const billableOrders = useMemo(() => data.orders
+    .filter((order) => {
+      if (order.status === 'paid' || order.status === 'cancelled') return false
+      if (order.orderType !== 'Dine-in') return true
+      return activeTableOrders.get(order.table)?.id === order.id
+    })
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+  [data.orders, activeTableOrders])
 
   const visibleMenu = menuSelections.filter((item) => {
     const matchesCategory = category === 'All items' || item.category === category
@@ -584,6 +633,47 @@ function App() {
     playSuccessSound()
   }
 
+  const notificationOrders = useMemo(() => {
+    const unpaid = data.orders.filter((order) => order.status !== 'paid' && order.status !== 'cancelled')
+    if (loggedInUser?.role === 'kitchen') {
+      return unpaid.filter((order) => order.status === 'pending' || order.status === 'preparing')
+    }
+    if (loggedInUser?.role === 'waiter') {
+      return unpaid.filter((order) => order.status === 'ready' || (
+        order.orderType === 'Dine-in' &&
+        order.submittedByRole === 'cashier' &&
+        (order.status === 'pending' || order.status === 'preparing')
+      ))
+    }
+    if (loggedInUser?.role === 'cashier') {
+      return unpaid.filter((order) => order.status === 'ready' || order.submittedByRole === 'waiter')
+    }
+    return []
+  }, [data.orders, loggedInUser])
+
+  const openNotificationOrder = (order: Order) => {
+    setNotificationOpen(false)
+    if (loggedInUser?.role === 'kitchen') {
+      setScreen('kitchen')
+      setHighlightedOrderId(order.id)
+      window.setTimeout(() => setHighlightedOrderId(null), 5000)
+      return
+    }
+    if (canViewScreen('pos')) {
+      openOrder(order)
+      return
+    }
+    setScreen('kitchen')
+    notify('Kitchen status', `${order.number} · ${order.status}`)
+  }
+
+  useEffect(() => {
+    if (!notificationOpen) return
+    const close = () => setNotificationOpen(false)
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [notificationOpen])
+
   const updateData = (updater: (current: RestaurantData) => RestaurantData) => {
     setData(updater)
   }
@@ -591,6 +681,13 @@ function App() {
   const addItem = (item: MenuItem) => {
     updateData((current) => {
       const existing = current.cart.find((entry) => entry.menuItemId === item.id)
+      const snapshot = {
+        name: item.name,
+        emoji: item.emoji,
+        price: item.price,
+        unitCost: item.unitCost,
+        recipe: recipeForSelection(item.id, current.menu),
+      }
       return {
         ...current,
         cart: existing
@@ -599,7 +696,7 @@ function App() {
                 ? { ...entry, quantity: entry.quantity + 1 }
                 : entry,
             )
-          : [...current.cart, { menuItemId: item.id, quantity: 1 }],
+          : [...current.cart, { menuItemId: item.id, quantity: 1, ...snapshot }],
       }
     })
   }
@@ -628,25 +725,18 @@ function App() {
     }
     const items = data.cart.flatMap((entry) => {
       const menuItem = menuSelections.find((item) => item.id === entry.menuItemId)
-      return menuItem
-        ? [
-            {
-              menuItemId: menuItem.id,
-              name: menuItem.name,
-              emoji: menuItem.emoji,
-              price: menuItem.price,
-              unitCost: menuItem.unitCost,
-              quantity: entry.quantity,
-              recipe: (() => {
-                const [baseId, variantId] = menuItem.id.split('::')
-                const base = data.menu.find((item) => item.id === baseId)
-                const variant = base?.variants?.find((item) => item.id === variantId)
-                const recipe = base?.recipe ?? ingredientUseMap[base?.name ?? menuItem.name]
-                return recipe ? Object.fromEntries(Object.entries(recipe).map(([name, amount]) => [name, (amount ?? 0) * (variant?.recipeMultiplier ?? 1)])) : undefined
-              })(),
-            },
-          ]
-        : []
+      if (!menuItem && entry.price === undefined) return []
+      return [
+        {
+          menuItemId: entry.menuItemId,
+          name: entry.name ?? menuItem?.name ?? 'Item',
+          emoji: entry.emoji ?? menuItem?.emoji ?? '🍽️',
+          price: entry.price ?? menuItem?.price ?? 0,
+          unitCost: entry.unitCost ?? menuItem?.unitCost ?? 0,
+          quantity: entry.quantity,
+          recipe: entry.recipe ?? recipeForSelection(entry.menuItemId, data.menu),
+        },
+      ]
     })
     if (!items.length) return null
 
@@ -685,8 +775,8 @@ function App() {
       currentInventory.map((item) => {
         if (item.name !== itemName) return item
 
-        const appliedChange = amount < 0 ? Math.max(-item.stock, amount) : amount
-        const nextStock = item.stock + appliedChange
+        const appliedChange = amount < 0 ? Math.max(-item.stock, round2(amount)) : round2(amount)
+        const nextStock = round2(item.stock + appliedChange)
         return {
           ...item,
           stock: nextStock,
@@ -698,7 +788,7 @@ function App() {
               note,
             },
             ...item.history,
-          ].slice(0, 8),
+          ].slice(0, 50),
         }
       }),
     )
@@ -706,20 +796,24 @@ function App() {
 
   const getOrderConsumption = (order: Order | undefined, inventoryName: string) => {
     if (!order || order.status === 'cancelled') return 0
-    return order.items.reduce((sum, orderItem) => {
+    return round2(order.items.reduce((sum, orderItem) => {
       const recipe = orderItem.recipe ?? ingredientUseMap[orderItem.name]
       return sum + (recipe?.[inventoryName] ?? 0) * orderItem.quantity
-    }, 0)
+    }, 0))
   }
 
   const applyInventoryDeduction = (order: Order, previousOrder?: Order) => {
     setInventory((currentInventory) =>
       currentInventory.map((item) => {
-        const stockChange = getOrderConsumption(previousOrder, item.name) - getOrderConsumption(order, item.name)
+        const requestedChange = round2(
+          getOrderConsumption(previousOrder, item.name) - getOrderConsumption(order, item.name),
+        )
+        if (!requestedChange) return item
 
-        if (!stockChange) return item
+        const nextStock = Math.max(0, round2(item.stock + requestedChange))
+        const appliedChange = round2(nextStock - item.stock)
+        if (!appliedChange) return item
 
-        const nextStock = item.stock + stockChange
         return {
           ...item,
           stock: nextStock,
@@ -727,11 +821,11 @@ function App() {
             {
               id: crypto.randomUUID(),
               date: new Date().toISOString(),
-              change: stockChange,
-              note: `${stockChange > 0 ? 'Restocked from' : 'Deducted for'} order ${order.number}`,
+              change: appliedChange,
+              note: `${appliedChange > 0 ? 'Restocked from' : 'Deducted for'} order ${order.number}`,
             },
             ...item.history,
-          ].slice(0, 8),
+          ].slice(0, 50),
         }
       }),
     )
@@ -765,8 +859,15 @@ function App() {
     setPrintOrder(order)
     setPrintMode(mode)
     window.setTimeout(() => {
+      const cleanup = () => {
+        window.removeEventListener('afterprint', cleanup)
+        setPrintMode(null)
+        setPrintOrder(null)
+      }
+      window.addEventListener('afterprint', cleanup)
       window.print()
-      setPrintMode(null)
+      // Fallback for environments that do not fire afterprint.
+      window.setTimeout(cleanup, 8000)
     }, 180)
   }
 
@@ -786,13 +887,26 @@ function App() {
     setMobileCartOpen(false)
   }
 
-  const generateBill = () => {
-    const order = makeOrder('paid', paymentMethod)
-    if (!order) return
-    if (!saveOrder(order, true)) return
-    notify('Bill generated', `${order.number} · ${formatCurrency(order.total)}`)
+  const payOrder = (existing: Order) => {
+    if (existing.status === 'paid' || existing.status === 'cancelled') return
+    const label = existing.orderType === 'Dine-in' ? existing.table : existing.orderType
+    if (!window.confirm(`Print the bill for ${existing.number} (${label}) and mark it paid?\nTotal: ${formatCurrency(existing.total)}`)) return
+    const paid: Order = {
+      ...existing,
+      status: 'paid',
+      paymentMethod,
+      updatedAt: new Date().toISOString(),
+    }
+    if (!saveOrder(paid, true)) return
+    notify('Bill printed', `${paid.number} · ${label} · ${formatCurrency(paid.total)} paid`)
     setMobileCartOpen(false)
-    printOrderDocument(order, 'receipt')
+    printOrderDocument(paid, 'receipt')
+  }
+
+  const generateBill = () => {
+    const existing = data.orders.find((order) => order.id === data.activeOrderId)
+    if (!existing) return
+    payOrder(existing)
   }
 
   const startNewOrder = () => {
@@ -831,6 +945,11 @@ function App() {
       cart: order.items.map((item) => ({
         menuItemId: item.menuItemId,
         quantity: item.quantity,
+        name: item.name,
+        emoji: item.emoji,
+        price: item.price,
+        unitCost: item.unitCost,
+        recipe: item.recipe,
       })),
       discount: order.discount,
     }))
@@ -1043,6 +1162,27 @@ function App() {
     setAccounts((current) => current.filter((account) => account.username !== username))
   }
 
+  const exportData = () => {
+    const safeAccounts = accounts.map((account) => ({
+      username: account.username,
+      role: account.role,
+      displayName: account.displayName,
+    }))
+    const payload = JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      restaurantData: data,
+      inventory,
+      accounts: safeAccounts,
+    }, null, 2)
+    const url = URL.createObjectURL(new Blob([payload], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `mehfil-backup-${localDateKey(new Date())}.json`
+    link.click()
+    URL.revokeObjectURL(url)
+    notify('Backup downloaded', 'Restaurant data exported (passwords are not included).')
+  }
+
   const canViewScreen = (target: Screen) => !loggedInUser || allowedScreens[loggedInUser.role].includes(target)
 
   useEffect(() => {
@@ -1201,14 +1341,6 @@ function App() {
             })}
         </nav>
 
-        <div className="sidebar-separator" />
-        <div className="sidebar-caption">LIVE</div>
-        <div className="coming-list">
-          <div className="coming-item"><ChefHat size={17} /><span>Kitchen status</span></div>
-          <div className="coming-item"><ShoppingBag size={17} /><span>Inventory levels</span></div>
-          <div className="coming-item"><CircleDollarSign size={17} /><span>Sales pulse</span></div>
-        </div>
-
         <div className="sidebar-bottom">
           <div className="device-card">
             <div className="device-icon"><Monitor size={16} /></div>
@@ -1218,6 +1350,13 @@ function App() {
             </div>
             <span className="device-status" />
           </div>
+          <div className={`sidebar-connection ${online ? 'is-online' : 'is-offline'}`}>
+            {online ? <Wifi size={13} /> : <WifiOff size={13} />}
+            <span>{online ? 'Online · saved locally' : 'Offline · saved locally'}</span>
+          </div>
+          <button className="sidebar-logout" type="button" onClick={handleLogout} aria-label="Log out">
+            <LogOut size={16} /><span>Log out</span>
+          </button>
           <p className="sidebar-brand">Developed by Devqueld AI</p>
         </div>
       </aside>
@@ -1230,31 +1369,53 @@ function App() {
             <strong>{navButtons.find((item) => item.key === screen)?.label ?? 'Restaurant workspace'}</strong>
           </div>
           <div className="topbar-actions">
-            <div className={`connection-pill ${online ? 'is-online' : 'is-offline'}`}>
-              {online ? <Wifi size={14} /> : <WifiOff size={14} />}
-              <span>{online ? 'Online · saved locally' : 'Offline · saved locally'}</span>
+            <div className="notification-wrap">
+              <button
+                className="icon-button notification-button"
+                type="button"
+                aria-label={`${notificationOrders.length} order notifications`}
+                title="Order notifications"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setNotificationOpen((visible) => !visible)
+                }}
+              >
+                <Bell size={18} />
+                {notificationOrders.length > 0 && <span className="notification-count">{notificationOrders.length}</span>}
+              </button>
+              {notificationOpen && (
+                <div className="notification-panel" onClick={(event) => event.stopPropagation()}>
+                  <div className="notification-panel-head">
+                    <strong>Order notifications</strong>
+                    <button type="button" onClick={() => setNotificationOpen(false)} aria-label="Close notifications"><X size={14} /></button>
+                  </div>
+                  {notificationOrders.length === 0 ? (
+                    <p className="notification-empty">Nothing needs your attention right now.</p>
+                  ) : notificationOrders.map((order) => (
+                    <button className="notification-row" key={order.id} type="button" onClick={() => openNotificationOrder(order)}>
+                      <span>
+                        <strong>{order.number} · {order.table}</strong>
+                        <small>{order.status} · placed by {order.submittedByRole ?? 'staff'} · {order.items.reduce((sum, item) => sum + item.quantity, 0)} items · {formatCurrency(order.total)}</small>
+                      </span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-            <button
-              className="icon-button notification-button"
-              type="button"
-              aria-label={`${loggedInUser.role === 'cashier' ? data.orders.filter((order) => order.status !== 'paid' && order.status !== 'cancelled' && (order.submittedByRole === 'waiter' || order.status === 'ready')).length : 0} order notifications`}
-              title="Waiter orders and kitchen-ready notifications"
-              onClick={() => {
-                const notificationOrder = data.orders.find((order) => order.status === 'ready') ??
-                  data.orders.find((order) => order.status !== 'paid' && order.status !== 'cancelled' && order.submittedByRole === 'waiter')
-                if (loggedInUser.role === 'cashier' && notificationOrder) openOrder(notificationOrder)
-              }}
-            >
-              <Bell size={18} />
-              {loggedInUser.role === 'cashier' && data.orders.some((order) => order.status !== 'paid' && order.status !== 'cancelled' && (order.submittedByRole === 'waiter' || order.status === 'ready')) && <span className="notification-dot" />}
-            </button>
             <div className="avatar">{loggedInUser.displayName.slice(0, 1).toUpperCase()}</div>
             <div className="profile-name">
               <strong>{loggedInUser.displayName}</strong>
               <span>{loggedInUser.role[0].toUpperCase() + loggedInUser.role.slice(1)} account</span>
             </div>
-            <button className="logout-button" type="button" onClick={handleLogout} aria-label="Log out" title="Log out">
-              <LogOut size={17} /><span>Log out</span>
+            <button
+              className="logout-button topbar-logout"
+              type="button"
+              onClick={handleLogout}
+              aria-label="Log out"
+              title="Log out"
+            >
+              <LogOut size={16} /><span>Log out</span>
             </button>
           </div>
         </header>
@@ -1299,6 +1460,7 @@ function App() {
         ) : screen === 'kitchen' ? (
           <KitchenDisplay
             orders={data.orders}
+            highlightedOrderId={highlightedOrderId}
             onAdvanceStatus={(orderId, status) => {
               updateData((current) => ({
                 ...current,
@@ -1362,6 +1524,7 @@ function App() {
             onSyncSettingsChange={setSyncSettings}
             onSyncNow={() => { void syncNow() }}
             onResolveSyncConflict={(choice) => { void resolveSyncConflict(choice) }}
+            onExportData={exportData}
             onChange={(nextSettings) => updateData((current) => ({
               ...current,
               settings: nextSettings,
@@ -1423,45 +1586,63 @@ function App() {
                 </form>
               )}
               <div className="table-service-grid">
-                {data.tables.map((table, index) => {
-                  const order = activeTableOrders.get(table)
+                {data.tables.filter((table) => activeTableOrders.has(table)).map((table, index) => {
+                  const order = activeTableOrders.get(table)!
                   const isSelected = data.orderType === 'Dine-in' && data.selectedTable === table
-                  const tableStatus = order?.status ?? 'free'
-                  const itemCount = order?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0
+                  const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0)
                   return (
                     <button
                       key={table}
                       type="button"
-                      className={`service-table-card ${tableStatus === 'free' ? 'free' : `occupied status-${tableStatus}`} ${isSelected ? 'selected' : ''}`}
+                      className={`service-table-card occupied status-${order.status} ${isSelected ? 'selected' : ''}`}
                       onClick={() => selectTable(table)}
-                      aria-label={order
-                        ? `${table}, reserved, ${order.status}, unpaid bill ${formatCurrency(order.total)}. Open order`
-                        : `${table}, free. Start new order`}
+                      aria-label={`${table}, reserved, ${order.status}, unpaid bill ${formatCurrency(order.total)}. Open order`}
                     >
                       <span className="service-table-top">
                         <span className="service-table-number">{String(index + 1).padStart(2, '0')}</span>
-                        <span className={`service-table-state ${order ? 'occupied' : 'free'}`}>
-                          <i /> {order ? 'Reserved' : 'Free'}
-                        </span>
+                        <span className="service-table-state occupied"><i /> Reserved</span>
                       </span>
                       <strong>{table}</strong>
-                      {order ? (
-                        <>
-                          <span className="service-table-order">{order.number} · {order.status}</span>
-                          <span className="service-table-total">{formatCurrency(order.total)}</span>
-                          <small>{itemCount} items · unpaid</small>
-                        </>
-                      ) : (
-                        <>
-                          <span className="service-table-order">Ready for guests</span>
-                          <span className="service-table-total">—</span>
-                          <small>Tap to take an order</small>
-                        </>
-                      )}
+                      <span className="service-table-order">{order.number} · {order.status}</span>
+                      <span className="service-table-total">{formatCurrency(order.total)}</span>
+                      <small>{itemCount} items · unpaid</small>
                     </button>
                   )
                 })}
+                {occupiedTableCount === 0 && (
+                  <p className="table-service-empty">No tables have active orders. Pick a free table in the order panel to start one.</p>
+                )}
               </div>
+
+              {loggedInUser.role === 'cashier' && (
+                <div className="unpaid-bills">
+                  <div className="unpaid-bills-head">
+                    <div>
+                      <div className="eyebrow"><span className="eyebrow-dot" /> PAYMENTS</div>
+                      <h3>Unpaid bills</h3>
+                      <p>Open an order to change it, or print the receipt when the guest is ready to pay. Paying releases the table.</p>
+                    </div>
+                    <span className="unpaid-bills-count">{billableOrders.length} waiting</span>
+                  </div>
+                  {billableOrders.length === 0 ? (
+                    <p className="unpaid-bills-empty">No unpaid bills. New waiter and cashier orders will appear here.</p>
+                  ) : (
+                    <div className="unpaid-bills-list">
+                      {billableOrders.map((order) => (
+                        <div className="unpaid-bill-row" key={order.id}>
+                          <div className="unpaid-bill-copy">
+                            <strong>{order.orderType === 'Dine-in' ? order.table : order.orderType}</strong>
+                            <small>{order.number} · {order.status} · placed by {order.submittedByRole ?? 'staff'} · {order.items.reduce((sum, item) => sum + item.quantity, 0)} items</small>
+                          </div>
+                          <strong className="unpaid-bill-total">{formatCurrency(order.total)}</strong>
+                          <button className="chip" type="button" onClick={() => openOrder(order)}>Open</button>
+                          <button className="chip success" type="button" onClick={() => payOrder(order)}>Print bill</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             <div className="pos-layout">
@@ -1557,11 +1738,22 @@ function App() {
                       className={data.orderType === type ? 'selected' : ''}
                       type="button"
                       disabled={Boolean(data.activeOrderId) && data.orderType !== type}
-                      onClick={() => updateData((current) => ({
-                        ...current,
-                        orderType: type,
-                        selectedTable: type === 'Dine-in' ? current.selectedTable : type,
-                      }))}
+                      onClick={() => updateData((current) => {
+                        let selectedTable = current.selectedTable
+                        if (type === 'Dine-in' && !current.tables.includes(selectedTable)) {
+                          selectedTable = current.tables.find((table) => !current.orders.some((order) => (
+                            order.orderType === 'Dine-in' &&
+                            order.table === table &&
+                            order.status !== 'paid' &&
+                            order.status !== 'cancelled'
+                          ))) ?? current.tables[0] ?? ''
+                        }
+                        return {
+                          ...current,
+                          orderType: type,
+                          selectedTable: type === 'Dine-in' ? selectedTable : type,
+                        }
+                      })}
                     >
                       {type === 'Dine-in' ? <UtensilsCrossed size={14} /> : type === 'Takeaway' ? <ShoppingBag size={14} /> : <ArrowUpRight size={14} />}
                       {type}
@@ -1609,24 +1801,26 @@ function App() {
                   ) : (
                     data.cart.map((entry) => {
                       const item = menuSelections.find((menuItem) => menuItem.id === entry.menuItemId)
-                      if (!item) return null
+                      if (!item && entry.price === undefined) return null
+                      const lineName = entry.name ?? item?.name ?? 'Item'
+                      const linePrice = entry.price ?? item?.price ?? 0
                       return (
                         <div className="order-line" key={entry.menuItemId}>
-                          <span className="order-line-emoji">{item.emoji}</span>
+                          <span className="order-line-emoji">{entry.emoji ?? item?.emoji ?? '🍽️'}</span>
                           <div className="order-line-copy">
-                            <strong>{item.name}</strong>
-                            <span>{formatCurrency(item.price)} each</span>
+                            <strong>{lineName}</strong>
+                            <span>{formatCurrency(linePrice)} each</span>
                           </div>
                           <div className="quantity-control">
-                            <button type="button" onClick={() => changeQuantity(item.id, -1)} aria-label={`Remove one ${item.name}`}>
+                            <button type="button" onClick={() => changeQuantity(entry.menuItemId, -1)} aria-label={`Remove one ${lineName}`}>
                               <Minus size={13} />
                             </button>
                             <span>{entry.quantity}</span>
-                            <button type="button" onClick={() => changeQuantity(item.id, 1)} aria-label={`Add one ${item.name}`}>
+                            <button type="button" onClick={() => changeQuantity(entry.menuItemId, 1)} aria-label={`Add one ${lineName}`}>
                               <Plus size={13} />
                             </button>
                           </div>
-                          <strong className="order-line-total">{formatCurrency(item.price * entry.quantity)}</strong>
+                          <strong className="order-line-total">{formatCurrency(linePrice * entry.quantity)}</strong>
                         </div>
                       )
                     })
@@ -1672,27 +1866,32 @@ function App() {
                       className={paymentMethod === 'Card' ? 'selected' : ''}
                       onClick={() => setPaymentMethod('Card')}
                     ><CreditCard size={15} /> Card</button>
+                    <button
+                      type="button"
+                      className={paymentMethod === 'Account' ? 'selected' : ''}
+                      onClick={() => setPaymentMethod('Account')}
+                    ><Landmark size={15} /> Account</button>
                   </div>
                 </div>}
 
                 <div className="order-actions">
                   {loggedInUser.role === 'waiter' ? (
-                    <button className="kot-button" type="button" onClick={createWaiterOrder} disabled={cartCount === 0}>
-                      <ChefHat size={16} /> Create &amp; send to kitchen
+                    <button className="kot-button primary-action" type="button" onClick={createWaiterOrder} disabled={cartCount === 0}>
+                      <ChefHat size={17} /> Place order &amp; send to kitchen
                     </button>
                   ) : <button
-                    className="kot-button"
+                    className="kot-button primary-action"
                     type="button"
                     onClick={printKot}
                     disabled={cartCount === 0}
                   >
-                    <Printer size={16} /> Print KOT &amp; send to kitchen
+                    <Printer size={17} /> Place order &amp; send to kitchen
                   </button>}
-                  {loggedInUser.role === 'cashier' && <button className="bill-button" type="button" onClick={generateBill} disabled={cartCount === 0 || !data.activeOrderId} title={!data.activeOrderId ? 'Send the order to the kitchen first' : 'Generate paid bill'}>
-                    <span>{data.activeOrderId ? 'Generate bill' : 'Send order first'}</span><span>{formatCurrency(cartTotal)} <ArrowUpRight size={15} /></span>
+                  {loggedInUser.role === 'cashier' && <button className="bill-button" type="button" onClick={generateBill} disabled={cartCount === 0 || !data.activeOrderId} title={!data.activeOrderId ? 'Place the order first' : 'Print the paid bill'}>
+                    <span>{data.activeOrderId ? 'Print bill' : 'Place order first'}</span><span>{formatCurrency(cartTotal)} <ArrowUpRight size={15} /></span>
                   </button>}
                   {loggedInUser.role === 'cashier' && data.activeOrderId && (
-                    <button className="new-order-button cancel-order-button" type="button" onClick={cancelActiveOrder}>Cancel this order</button>
+                    <button className="cancel-order-button" type="button" onClick={cancelActiveOrder}><X size={15} /> Cancel order</button>
                   )}
                   {(data.cart.length > 0 || data.activeOrderId) && (
                     <button className="new-order-button" type="button" onClick={startNewOrder}>
@@ -1711,20 +1910,23 @@ function App() {
         </footer>
         <nav className="mobile-nav" aria-label="Mobile navigation">
           {navButtons
-            .filter((item) => item.allowed)
-            .slice(0, 2)
-            .map((item) => (
-              <button
-                key={item.key}
-                className={screen === item.key ? 'active' : ''}
-                type="button"
-                onClick={() => { setScreen(item.key as Screen); setMobileCartOpen(false) }}
-              >
-                {item.key === 'dashboard' ? <LayoutDashboard size={19} /> : <ShoppingCart size={19} />}
-                <span>{item.key === 'dashboard' ? 'Dashboard' : item.key === 'pos' ? 'New order' : item.label}</span>
-                {item.key === 'pos' && cartCount > 0 && <i>{cartCount}</i>}
-              </button>
-            ))}
+            .filter((item) => item.allowed && ['dashboard', 'pos', 'reports', 'kitchen', 'inventory'].includes(item.key))
+            .slice(0, 4)
+            .map((item) => {
+              const Icon = item.icon
+              return (
+                <button
+                  key={item.key}
+                  className={screen === item.key ? 'active' : ''}
+                  type="button"
+                  onClick={() => { setScreen(item.key as Screen); setMobileCartOpen(false) }}
+                >
+                  <Icon size={19} />
+                  <span>{item.key === 'pos' ? 'New order' : item.label}</span>
+                  {item.key === 'pos' && cartCount > 0 && <i>{cartCount}</i>}
+                </button>
+              )
+            })}
         </nav>
         {screen === 'pos' && cartCount > 0 && !mobileCartOpen && (
           <button className="mobile-view-cart" type="button" onClick={() => setMobileCartOpen(true)}>
@@ -1774,9 +1976,11 @@ function App() {
 
 function KitchenDisplay({
   orders,
+  highlightedOrderId,
   onAdvanceStatus,
 }: {
   orders: Order[]
+  highlightedOrderId: string | null
   onAdvanceStatus: (orderId: string, status: Order['status']) => void
 }) {
   const kitchenOrders = orders.filter(
@@ -1805,7 +2009,7 @@ function KitchenDisplay({
           kitchenOrders.map((order) => (
             <article
               key={order.id}
-              className={`kitchen-card status-${order.status}`}
+              className={`kitchen-card status-${order.status} ${order.id === highlightedOrderId ? 'highlighted' : ''}`}
             >
               <div className="kitchen-card-top">
                 <div>
@@ -1881,8 +2085,8 @@ function InventoryPanel({ inventory, onAdjustInventory }: { inventory: Inventory
               {item.stock <= item.alertThreshold && <strong>Low stock</strong>}
             </div>
             <div className="inventory-card-body">
-              <h3>{item.stock} {item.unit}</h3>
-              <small>Critical: {item.alertThreshold} {item.unit}</small>
+              <h3>{formatNumber(item.stock)} {item.unit}</h3>
+              <small>Critical: {formatNumber(item.alertThreshold)} {item.unit}</small>
             </div>
             <div className="inventory-bar">
               <span style={{ width: `${Math.min(100, (item.stock / (item.alertThreshold * 2)) * 100)}%` }} />
@@ -1891,7 +2095,7 @@ function InventoryPanel({ inventory, onAdjustInventory }: { inventory: Inventory
               <input
                 type="number"
                 min="0"
-                step="0.1"
+                step="0.01"
                 aria-label={`Quantity of ${item.name}`}
                 placeholder="Qty"
                 value={quantities[item.name] ?? ''}
@@ -1913,7 +2117,7 @@ function InventoryPanel({ inventory, onAdjustInventory }: { inventory: Inventory
             <div className="inventory-history">
               {item.history.slice(0, 3).map((entry) => (
                 <span key={entry.id} className={entry.change >= 0 ? 'positive' : 'negative'}>
-                  {entry.change >= 0 ? '+' : ''}{entry.change} {entry.note}
+                  {entry.change >= 0 ? '+' : ''}{formatNumber(entry.change)} {entry.note}
                 </span>
               ))}
             </div>
@@ -1943,7 +2147,14 @@ function MenuManagerPanel({
   })
   const [recipe, setRecipe] = useState<Record<string, string>>({})
   const [editingPrice, setEditingPrice] = useState<{ id: string; value: string } | null>(null)
-  const [editingVariants, setEditingVariants] = useState<{ id: string; half: string; full: string } | null>(null)
+  const [editingCost, setEditingCost] = useState<{ id: string; value: string } | null>(null)
+  const [editingVariants, setEditingVariants] = useState<{
+    id: string
+    halfPrice: string
+    halfCost: string
+    fullPrice: string
+    fullCost: string
+  } | null>(null)
 
   const addMenuItem = () => {
     const price = Number(form.price)
@@ -2047,38 +2258,81 @@ function MenuManagerPanel({
                   <small>{item.category} · {formatCurrency(item.price)}{item.variants?.length ? ` · ${item.variants.map((variant) => `${variant.name} ${formatCurrency(variant.price)}`).join(' / ')}` : ''}</small>
                 </div>
                 {item.variants?.length ? editingVariants?.id === item.id ? (
-                  <>
-                    <input
-                      type="number"
-                      min="1"
-                      aria-label={`Half serving price for ${item.name}`}
-                      value={editingVariants.half}
-                      onChange={(event) => setEditingVariants({ ...editingVariants, half: event.target.value })}
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      aria-label={`Full serving price for ${item.name}`}
-                      value={editingVariants.full}
-                      onChange={(event) => setEditingVariants({ ...editingVariants, full: event.target.value })}
-                    />
-                    <button type="button" className="chip success" disabled={Number(editingVariants.half) <= 0 || Number(editingVariants.full) <= 0} onClick={() => {
-                      onUpdateMenu(menu.map((entry) => entry.id === item.id ? {
-                        ...entry,
-                        variants: entry.variants?.map((variant) => ({
-                          ...variant,
-                          price: Number(variant.id === 'half' ? editingVariants.half : editingVariants.full),
-                        })),
-                      } : entry))
-                      setEditingVariants(null)
-                    }}>Save sizes</button>
+                  <div className="variant-editor">
+                    <label>
+                      <span>Half price</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        aria-label={`Half serving price for ${item.name}`}
+                        value={editingVariants.halfPrice}
+                        onChange={(event) => setEditingVariants({ ...editingVariants, halfPrice: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>Half cost</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        aria-label={`Half serving cost for ${item.name}`}
+                        value={editingVariants.halfCost}
+                        onChange={(event) => setEditingVariants({ ...editingVariants, halfCost: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>Full price</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        aria-label={`Full serving price for ${item.name}`}
+                        value={editingVariants.fullPrice}
+                        onChange={(event) => setEditingVariants({ ...editingVariants, fullPrice: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>Full cost</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        aria-label={`Full serving cost for ${item.name}`}
+                        value={editingVariants.fullCost}
+                        onChange={(event) => setEditingVariants({ ...editingVariants, fullCost: event.target.value })}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="chip success"
+                      disabled={[
+                        editingVariants.halfPrice,
+                        editingVariants.halfCost,
+                        editingVariants.fullPrice,
+                        editingVariants.fullCost,
+                      ].some((value) => !Number.isFinite(Number(value)) || Number(value) <= 0)}
+                      onClick={() => {
+                        onUpdateMenu(menu.map((entry) => entry.id === item.id ? {
+                          ...entry,
+                          variants: entry.variants?.map((variant) => ({
+                            ...variant,
+                            price: Number(variant.id === 'half' ? editingVariants.halfPrice : editingVariants.fullPrice),
+                            unitCost: Number(variant.id === 'half' ? editingVariants.halfCost : editingVariants.fullCost),
+                          })),
+                        } : entry))
+                        setEditingVariants(null)
+                      }}
+                    >Save sizes</button>
                     <button type="button" className="chip" onClick={() => setEditingVariants(null)}>Cancel</button>
-                  </>
+                  </div>
                 ) : (
                   <button type="button" className="chip" onClick={() => setEditingVariants({
                     id: item.id,
-                    half: String(item.variants?.find((variant) => variant.id === 'half')?.price ?? ''),
-                    full: String(item.variants?.find((variant) => variant.id === 'full')?.price ?? ''),
+                    halfPrice: String(item.variants?.find((variant) => variant.id === 'half')?.price ?? ''),
+                    halfCost: String(item.variants?.find((variant) => variant.id === 'half')?.unitCost ?? ''),
+                    fullPrice: String(item.variants?.find((variant) => variant.id === 'full')?.price ?? ''),
+                    fullCost: String(item.variants?.find((variant) => variant.id === 'full')?.unitCost ?? ''),
                   })}>Edit size prices</button>
                 ) : editingPrice?.id === item.id ? (
                   <>
@@ -2097,6 +2351,27 @@ function MenuManagerPanel({
                   </>
                 ) : (
                   <button type="button" className="chip" onClick={() => setEditingPrice({ id: item.id, value: String(item.price) })}>Edit price</button>
+                )}
+                {editingCost?.id === item.id ? (
+                  <>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      aria-label={`Estimated cost for ${item.name}`}
+                      value={editingCost.value}
+                      onChange={(event) => setEditingCost({ ...editingCost, value: event.target.value })}
+                    />
+                    <button type="button" className="chip success" onClick={() => {
+                      const cost = Number(editingCost.value)
+                      if (Number.isFinite(cost) && cost >= 0) {
+                        onUpdateMenu(menu.map((entry) => entry.id === item.id ? { ...entry, unitCost: round2(cost) } : entry))
+                      }
+                      setEditingCost(null)
+                    }}>Save cost</button>
+                  </>
+                ) : (
+                  <button type="button" className="chip" onClick={() => setEditingCost({ id: item.id, value: String(item.unitCost) })}>Set cost</button>
                 )}
                 <button
                   type="button"
@@ -2231,15 +2506,8 @@ function ReportsPanel({
   closings: DailyClosing[]
   now: Date
 }) {
-  const [period, setPeriod] = useState<'day' | 'week' | 'month'>('day')
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  if (period === 'week') {
-    start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
-  } else if (period === 'month') {
-    start.setDate(1)
-  }
-  const periodEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-  const inPeriod = (value: string) => new Date(value) >= start && new Date(value) < periodEnd
+  const todayKey = localDateKey(now)
+  const inPeriod = (value: string) => localDateKey(new Date(value)) === todayKey
   const paidOrders = orders.filter((order) => order.status === 'paid' && inPeriod(order.createdAt))
   const periodExpenses = expenses.filter((expense) => inPeriod(expense.date))
   const totalSales = paidOrders.reduce((sum, order) => sum + order.total, 0)
@@ -2254,23 +2522,17 @@ function ReportsPanel({
     return top ? `${top[0]} · ${top[1]} sold` : 'No sales yet'
   })()
   const menuCount = menu.filter((item) => item.available).length
-  const periodLabel = period === 'day' ? 'Today' : period === 'week' ? 'This week' : 'This month'
-  const periodClosings = closings.filter((closing) => inPeriod(`${closing.date}T00:00:00`)).sort((a, b) => b.closedAt.localeCompare(a.closedAt))
-  const barLabels = period === 'day'
-    ? ['12a', '3a', '6a', '9a', '12p', '3p', '6p', '9p']
-    : period === 'week'
-      ? Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat('en-PK', { weekday: 'short' }).format(new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)))
-      : ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5']
+  const periodLabel = 'Today'
+  const periodClosings = closings
+    .filter((closing) => closing.date === todayKey)
+    .sort((a, b) => b.closedAt.localeCompare(a.closedAt))
+  const barLabels = ['12a', '3a', '6a', '9a', '12p', '3p', '6p', '9p']
   const salesBars = barLabels.map((label, index) => {
-    const sales = paidOrders.reduce((sum, order) => {
-      const created = new Date(order.createdAt)
-      const bucket = period === 'day'
-        ? Math.min(7, Math.floor(created.getHours() / 3))
-        : period === 'week'
-          ? Math.floor((new Date(created.getFullYear(), created.getMonth(), created.getDate()).getTime() - start.getTime()) / 86400000)
-          : Math.min(4, Math.floor((created.getDate() - 1) / 7))
-      return sum + (bucket === index ? order.total : 0)
-    }, 0)
+    const sales = paidOrders.reduce((sum, order) => (
+      Math.min(7, Math.floor(new Date(order.createdAt).getHours() / 3)) === index
+        ? sum + order.total
+        : sum
+    ), 0)
     return { label, sales }
   })
   const maxPeriodSales = Math.max(1, ...salesBars.map((bar) => bar.sales))
@@ -2283,14 +2545,7 @@ function ReportsPanel({
           <h1>Sales & profit overview</h1>
           <p>Sales, estimated ingredient costs, expenses, and saved closing reports.</p>
         </div>
-        <label className="report-period">
-          <span>Report period</span>
-          <select value={period} onChange={(event) => setPeriod(event.target.value as typeof period)}>
-            <option value="day">Daily</option>
-            <option value="week">Weekly</option>
-            <option value="month">Monthly</option>
-          </select>
-        </label>
+        <span className="sync-status-pill synced">Daily report</span>
       </div>
 
       <div className="report-grid">
@@ -2330,7 +2585,7 @@ function ReportsPanel({
         <div className="stack-list">
           {periodClosings.length ? periodClosings.map((closing) => (
             <div className="stack-row" key={closing.id}>
-              <div><strong>{closing.date} · {closing.shift} shift</strong><small>Closed by {closing.closedBy} · {formatTime(closing.closedAt)}</small></div>
+              <div><strong>{closing.date} · Daily closing</strong><small>Closed by {closing.closedBy} · {formatTime(closing.closedAt)}</small></div>
               <span className="stack-tag">{formatCurrency(closing.profit)} profit</span>
             </div>
           )) : <div className="empty-box">No saved closings in this period.</div>}
@@ -2356,6 +2611,7 @@ function SettingsPanel({
   onSyncSettingsChange,
   onSyncNow,
   onResolveSyncConflict,
+  onExportData,
   onChange,
 }: {
   settings: RestaurantSettings
@@ -2373,6 +2629,7 @@ function SettingsPanel({
   onSyncSettingsChange: (settings: SyncSettings) => void
   onSyncNow: () => void
   onResolveSyncConflict: (choice: 'server' | 'device') => void
+  onExportData: () => void
   onChange: (next: RestaurantSettings) => void
 }) {
   const [form, setForm] = useState({
@@ -2532,6 +2789,9 @@ function SettingsPanel({
               <input value={settings.thankYouMessage} onChange={(event) => onChange({ ...settings, thankYouMessage: event.target.value })} />
             </label>
           </div>
+          <div className="settings-actions">
+            <button type="button" className="secondary-button" onClick={onExportData}>Download data backup</button>
+          </div>
           <div className="settings-note">Fixed branding remains: “Developed by Devqueld AI” on all app screens and login, and is never editable.</div>
         </div>
 
@@ -2604,7 +2864,7 @@ function DailyClosingPanel({
 }) {
   const date = localDateKey(now)
   const [submittedAmount, setSubmittedAmount] = useState('')
-  const saleOrders = orders.filter((order) => order.status === 'paid' && localDateKey(new Date(order.createdAt)) === date && (!order.shift || order.shift === shift))
+  const saleOrders = orders.filter((order) => order.status === 'paid' && localDateKey(new Date(order.createdAt)) === date)
   const totalSale = saleOrders.reduce((sum, order) => sum + order.total, 0)
   const totalCash = saleOrders
     .filter((order) => order.paymentMethod === 'Cash')
@@ -2612,11 +2872,14 @@ function DailyClosingPanel({
   const totalCard = saleOrders
     .filter((order) => order.paymentMethod === 'Card')
     .reduce((sum, order) => sum + order.total, 0)
+  const totalAccount = saleOrders
+    .filter((order) => order.paymentMethod === 'Account')
+    .reduce((sum, order) => sum + order.total, 0)
   const totalExpense = expenses.filter((expense) => localDateKey(new Date(expense.date)) === date).reduce((sum, expense) => sum + expense.amount, 0)
   const estimatedItemCost = saleOrders.reduce((sum, order) => sum + order.items.reduce((itemSum, item) => itemSum + item.unitCost * item.quantity, 0), 0)
   const cashierSubmittedAmount = Number(submittedAmount) || 0
   const cashInHand = totalCash - cashierSubmittedAmount
-  const existingClosing = closings.find((closing) => closing.date === date && closing.shift === shift)
+  const existingClosing = closings.find((closing) => closing.date === date)
 
   const closeDay = () => {
     if (existingClosing) return
@@ -2629,6 +2892,7 @@ function DailyClosingPanel({
       totalSale,
       totalCash,
       totalCard,
+      totalAccount,
       totalExpense,
       cashInHand,
       cashierSubmittedAmount,
@@ -2643,7 +2907,7 @@ function DailyClosingPanel({
         <div>
           <div className="eyebrow"><span className="eyebrow-dot" /> DAILY CLOSING</div>
           <h1>Close the day confidently</h1>
-          <p>{date} · {shift} shift. Review this shift’s sales, expenses, and cash before saving its closing report.</p>
+          <p>{date} · Daily closing. Review today’s sales, expenses, and cash before saving the report.</p>
         </div>
       </div>
 
@@ -2651,6 +2915,7 @@ function DailyClosingPanel({
         <div className="report-card"><span>Total sale</span><strong>{formatCurrency(totalSale)}</strong></div>
         <div className="report-card"><span>Total cash</span><strong>{formatCurrency(totalCash)}</strong></div>
         <div className="report-card"><span>Total card</span><strong>{formatCurrency(totalCard)}</strong></div>
+        <div className="report-card"><span>Total account</span><strong>{formatCurrency(totalAccount)}</strong></div>
         <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(cashInHand)}</strong></div>
       </div>
 
@@ -2659,13 +2924,14 @@ function DailyClosingPanel({
         <div className="stack-list">
           <div className="stack-row"><div><strong>Total expense</strong><small>Expenses entered today</small></div><span className="stack-tag">{formatCurrency(totalExpense)}</span></div>
           <div className="stack-row"><div><strong>Estimated item cost</strong><small>From order item costs</small></div><span className="stack-tag">{formatCurrency(estimatedItemCost)}</span></div>
+          <div className="stack-row"><div><strong>Card + account sales</strong><small>Non-cash payments recorded today</small></div><span className="stack-tag">{formatCurrency(totalCard + totalAccount)}</span></div>
           <div className="stack-row"><div><strong>Cashier submitted</strong><small>Enter the amount handed over</small></div><label className="closing-submitted"><span>Rs</span><input type="number" min="0" required aria-label="Cashier submitted amount" value={submittedAmount} onChange={(event) => setSubmittedAmount(event.target.value)} /></label></div>
           <div className="stack-row"><div><strong>Net operating result</strong><small>Sales − expenses − estimated item cost</small></div><span className="stack-tag">{formatCurrency(totalSale - totalExpense - estimatedItemCost)}</span></div>
         </div>
         {existingClosing ? (
-          <div className="settings-note">This {shift.toLowerCase()} shift was closed by {existingClosing.closedBy} at {formatTime(existingClosing.closedAt)}. Its saved report is available in Reports.</div>
+          <div className="settings-note">This day was closed by {existingClosing.closedBy} at {formatTime(existingClosing.closedAt)}. Its saved report is available in Reports.</div>
         ) : (
-          <button className="primary-button" type="button" style={{ marginTop: '14px' }} disabled={!submittedAmount.trim() || cashierSubmittedAmount < 0} onClick={closeDay}>Close {shift.toLowerCase()} shift and save report</button>
+          <button className="primary-button" type="button" style={{ marginTop: '14px' }} disabled={!submittedAmount.trim() || cashierSubmittedAmount < 0} onClick={closeDay}>Close day and save report</button>
         )}
       </div>
     </section>

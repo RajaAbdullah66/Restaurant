@@ -40,7 +40,12 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
     })),
     settings,
     expenses: savedData.expenses ?? initialRestaurantData.expenses,
-    menu: savedData.menu ?? initialRestaurantData.menu,
+    menu: (savedData.menu ?? initialRestaurantData.menu).map((item) => {
+      const defaultVariants = initialRestaurantData.menu.find((entry) => entry.id === item.id)?.variants
+      return !item.variants?.length && defaultVariants?.length
+        ? { ...item, variants: defaultVariants }
+        : item
+    }),
     thankYouMessage: savedData.thankYouMessage ?? initialRestaurantData.thankYouMessage,
   }
 }

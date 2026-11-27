@@ -33,6 +33,12 @@ export type MenuVariant = {
 export type CartEntry = {
   menuItemId: string
   quantity: number
+  // Snapshot of the dish when it was added, so reopened orders keep their original prices.
+  name?: string
+  emoji?: string
+  price?: number
+  unitCost?: number
+  recipe?: Record<string, number>
 }
 
 export type InventoryMovement = {
@@ -69,7 +75,7 @@ export type Order = {
   discount: number
   total: number
   status: 'pending' | 'preparing' | 'ready' | 'served' | 'paid' | 'cancelled'
-  paymentMethod?: 'Cash' | 'Card'
+  paymentMethod?: 'Cash' | 'Card' | 'Account'
   shift?: RestaurantSettings['shift']
   submittedBy?: string
   submittedByRole?: 'owner' | 'cashier' | 'waiter' | 'kitchen'
@@ -97,6 +103,7 @@ export type DailyClosing = {
   totalSale: number
   totalCash: number
   totalCard: number
+  totalAccount?: number
   totalExpense: number
   cashInHand: number
   cashierSubmittedAmount: number
@@ -147,9 +154,27 @@ export const initialRestaurantData: RestaurantData = {
     { id: 'halwa-puri', name: 'Halwa Puri', category: 'Breakfast', price: 480, unitCost: 185, emoji: '🥘', available: true },
     { id: 'anda-paratha', name: 'Anda Paratha', category: 'Breakfast', price: 320, unitCost: 112, emoji: '🍳', available: true },
     { id: 'nashta-platter', name: 'Nashta Platter', category: 'Breakfast', price: 790, unitCost: 315, emoji: '🍽️', available: true },
-    { id: 'chicken-karahi', name: 'Chicken Karahi', category: 'Karahi', price: 1850, unitCost: 850, emoji: '🍲', available: true },
-    { id: 'mutton-karahi', name: 'Mutton Karahi', category: 'Karahi', price: 2950, unitCost: 1540, emoji: '🍛', available: true },
-    { id: 'white-karahi', name: 'White Karahi', category: 'Karahi', price: 2150, unitCost: 980, emoji: '🥘', available: true },
+    {
+      id: 'chicken-karahi', name: 'Chicken Karahi', category: 'Karahi', price: 1850, unitCost: 850, emoji: '🍲', available: true,
+      variants: [
+        { id: 'half', name: 'Half', price: 1050, unitCost: 470, recipeMultiplier: 0.5 },
+        { id: 'full', name: 'Full', price: 1850, unitCost: 850, recipeMultiplier: 1 },
+      ],
+    },
+    {
+      id: 'mutton-karahi', name: 'Mutton Karahi', category: 'Karahi', price: 2950, unitCost: 1540, emoji: '🍛', available: true,
+      variants: [
+        { id: 'half', name: 'Half', price: 1650, unitCost: 850, recipeMultiplier: 0.5 },
+        { id: 'full', name: 'Full', price: 2950, unitCost: 1540, recipeMultiplier: 1 },
+      ],
+    },
+    {
+      id: 'white-karahi', name: 'White Karahi', category: 'Karahi', price: 2150, unitCost: 980, emoji: '🥘', available: true,
+      variants: [
+        { id: 'half', name: 'Half', price: 1200, unitCost: 540, recipeMultiplier: 0.5 },
+        { id: 'full', name: 'Full', price: 2150, unitCost: 980, recipeMultiplier: 1 },
+      ],
+    },
     { id: 'bbq-platter', name: 'BBQ Family Platter', category: 'Platter', price: 3290, unitCost: 1460, emoji: '🍱', available: true },
     { id: 'tikka-platter', name: 'Chicken Tikka Platter', category: 'Platter', price: 1690, unitCost: 710, emoji: '🍗', available: true },
     { id: 'malai-boti', name: 'Malai Boti', category: 'BBQ', price: 890, unitCost: 370, emoji: '🍢', available: true },

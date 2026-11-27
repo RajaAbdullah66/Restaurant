@@ -14,19 +14,22 @@ The app remains usable when offline. IndexedDB and local storage remain the loca
 
 ## Table service workflow
 
-- A waiter selects a table or takeaway/delivery, adds dishes, and uses **Create & send to kitchen**. The order is saved locally, appears on the kitchen display, and reserves a dine-in table.
-- A cashier can open waiter orders from the notification bell, print/send the KOT, and generate the paid bill. Cashiers must send the order before the bill action is enabled.
-- Kitchen staff advance tickets through Preparing, Ready, and Served. Ready and waiter orders are shown in the cashier notification control. Devices sync on a 30-second polling interval when connected; this is not push/instant notification delivery.
+- Two entry paths are supported. A waiter can place the order on a mobile/tablet device from a waiter account, or take the order manually at the table and ask the cashier to place it in the cashier account. Either way the unpaid order reserves its table and appears on the kitchen display.
+- When a cashier places a dine-in order, waiters receive a notification that the order was sent. When the kitchen marks an order Ready, both cashier and waiter devices are notified. Cashiers also get notifications for waiter-submitted takeaway and delivery orders.
+- The cashier **Unpaid bills** panel lists every unpaid order. **Open** loads it for changes; **Print bill** asks for confirmation, prints the receipt, marks it paid, and releases the table. The table status board shows only tables with active orders. Free tables can still be selected from the order panel.
+- Kitchen staff advance tickets through Preparing, Ready, and Served. The bell shows a live count: kitchen devices see pending/preparing tickets, cashiers see waiter-submitted and ready orders, and waiters see ready orders plus pending/preparing dine-in orders placed by a cashier. Click a notification to open the ticket. Devices sync on a 30-second polling interval when connected; this is not push/instant notification delivery.
 - A table is released only after its order is paid or cancelled. Cashiers and administrators can remove an unused table in Settings; tables with active orders are protected and past orders remain in history.
 - Cancelling an unpaid order restores the exact recipe stock consumed by that order. Reprinting an unchanged ticket does not deduct stock again.
 
 ## Menu, inventory, and reports
 
-- When adding a menu item, optional Half and Full prices create click-to-order serving-size cards. The recipe editor accepts ingredient amounts per full serving; Half uses half of those amounts.
+- Karahi dishes include Half and Full serving cards out of the box. Optional Half and Full prices can be added to other menu items, and both price and cost can be edited from **Menu → Edit size prices**. The recipe editor accepts ingredient amounts per full serving; Half uses half of those amounts.
 - Default menu recipes are estimates. Set the actual recipes and opening stock before using inventory figures for purchasing or service decisions. Items without a recipe do not deduct ingredients.
 - Inventory deductions occur when an order is sent to the kitchen. Orders are blocked if their recipe would drive tracked stock below zero. Inventory cost and estimated profit use saved menu-item cost estimates.
-- “Other” expenses require a name. Daily, weekly, and monthly reports calculate estimated profit as paid sales minus logged expenses minus estimated item costs.
-- Close the current Morning or Evening shift to save a report snapshot. Closing totals include the shift’s paid orders and that date’s logged expenses; cash in hand is cash sales minus the amount entered as submitted. Expenses do not currently track a payment method, so cash expenses are not separately subtracted from cash in hand.
+- “Other” expenses require a name. Reports are daily only: estimated profit is that day’s paid sales minus logged expenses minus estimated item costs.
+- Save one closing report per day. Closing totals include that date’s paid orders and logged expenses; cash in hand is cash sales minus the amount entered as submitted. Cash, Card, and Account payments are reported separately. Expenses do not currently track a payment method, so cash expenses are not separately subtracted from cash in hand.
+- Inventory quantities are stored and displayed to two decimal places. Menu-item and per-size cost estimates can be edited in Menu.
+- Settings includes a JSON backup download (passwords are intentionally excluded).
 
 ## Roles and access
 
@@ -35,6 +38,7 @@ The app remains usable when offline. IndexedDB and local storage remain the loca
 - Waiter: order taking and kitchen submission only.
 - Kitchen: kitchen display only.
 - Role checks are enforced by the app UI on each device, not by server-side authentication. Do not expose the sync server to an untrusted network or use this configuration as a substitute for production security controls.
+- Signing in requires a machine-specific trial or lifetime key. The key is validated locally only, so it is a licensing convenience, not a security boundary. Owners can access Reports from the mobile navigation as well as the desktop sidebar.
 
 ## Connect another device on the restaurant network
 
@@ -50,6 +54,7 @@ For remote access outside the restaurant network, deploy the server behind HTTPS
 - `npm run backend` starts the API and serves the production build on port `47821`.
 - `npm run dev` starts Vite on port `5173`; `/api` is proxied to the local backend.
 - `npm run build` type-checks and builds the web app.
+- `npm test` runs the sync server smoke tests.
 - `npm run desktop:build` builds the web app and opens it in Electron.
 - `npm run dist:win` creates a Windows NSIS installer in `release/`.
 - `npm run dist:portable` creates a portable Windows desktop executable in `release/`.

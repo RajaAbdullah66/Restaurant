@@ -78,7 +78,13 @@ function getMimeType(path) {
 }
 
 function serveStaticFile(request, response, staticDirectory) {
-  const requestPath = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+  let requestPath
+  try {
+    requestPath = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+  } catch {
+    sendJson(response, 400, { error: 'Malformed request path.' })
+    return
+  }
   const relativePath = requestPath === '/' ? 'index.html' : normalize(requestPath).replace(/^[/\\]+/, '')
   const filePath = resolve(staticDirectory, relativePath)
   if (filePath !== staticDirectory && !filePath.startsWith(`${staticDirectory}${sep}`)) {
@@ -144,8 +150,14 @@ export function startServer({
       updated_at = excluded.updated_at
   `)
 
-  const server = createServer(async (request, response) => {
-    const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`)
+  const handleRequest = async (request, response) => {
+    let requestUrl
+    try {
+      requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`)
+    } catch {
+      sendJson(response, 400, { error: 'Invalid request URL.' })
+      return
+    }
     if (requestUrl.pathname === '/api/health' && request.method === 'GET') {
       sendJson(response, 200, { ok: true, service: 'mehfil-sync', version: 1 })
       return
@@ -210,6 +222,14 @@ export function startServer({
     }
 
     serveStaticFile(request, response, staticDirectory)
+  }
+
+  const server = createServer((request, response) => {
+    void handleRequest(request, response).catch((error) => {
+      console.error('Mehfil request failed.', error)
+      if (response.headersSent) response.end()
+      else sendJson(response, 500, { error: 'Request failed.' })
+    })
   })
 
   server.listen(serverPort, host, () => {

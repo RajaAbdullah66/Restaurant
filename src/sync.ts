@@ -90,8 +90,20 @@ export function loadSyncSettings(): SyncSettings {
   }
 }
 
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .sort()
+        .map((key) => [key, stableValue((value as Record<string, unknown>)[key])]),
+    )
+  }
+  return value
+}
+
 export function getSyncFingerprint(payload: SyncPayload) {
-  return JSON.stringify(payload)
+  return JSON.stringify(stableValue(payload))
 }
 
 export async function readServerSnapshot(settings: SyncSettings): Promise<SyncSnapshot> {
