@@ -3012,6 +3012,16 @@ p {
   flex: 1;
 }
 
+.closing-totals {
+  display: grid;
+  flex: none;
+  gap: 3px;
+  color: #44725a;
+  font-size: 8px;
+  font-weight: 700;
+  text-align: right;
+}
+
 .saved-closing-summary .report-grid {
   margin-top: 12px;
 }

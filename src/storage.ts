@@ -1,5 +1,10 @@
 import { openDB, type DBSchema } from 'idb'
-import { defaultRestaurantSettings, initialRestaurantData, type RestaurantData } from './data'
+import {
+  defaultRestaurantSettings,
+  initialRestaurantData,
+  pruneCompletedOrdersOlderThanOneWeek,
+  type RestaurantData,
+} from './data'
 
 const databaseName = 'mehfil-restaurant'
 const storeName = 'workspace'
@@ -69,10 +74,10 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
       totalEasypaisa: closing.totalEasypaisa ?? 0,
       totalBank: closing.totalBank ?? closing.totalCard ?? 0,
     })),
-    orders: (savedData.orders ?? []).map((order) => ({
+    orders: pruneCompletedOrdersOlderThanOneWeek((savedData.orders ?? []).map((order) => ({
       ...order,
       shift: order.shift ?? settings.shift,
-    })),
+    }))),
     settings,
     expenses: savedData.expenses ?? initialRestaurantData.expenses,
     menu: (savedData.menu ?? initialRestaurantData.menu).map((item) => {

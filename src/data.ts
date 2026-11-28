@@ -81,6 +81,19 @@ export type Order = {
   updatedAt: string
 }
 
+export function pruneCompletedOrdersOlderThanOneWeek(orders: Order[], now = Date.now()): Order[] {
+  const cutoff = now - 7 * 24 * 60 * 60 * 1000
+  return orders.filter((order) => {
+    if (order.status !== 'paid' && order.status !== 'cancelled') return true
+
+    const completedAt = order.status === 'paid'
+      ? order.paidAt ?? order.updatedAt ?? order.createdAt
+      : order.updatedAt ?? order.createdAt
+    const timestamp = Date.parse(completedAt)
+    return !Number.isFinite(timestamp) || timestamp >= cutoff
+  })
+}
+
 export type ExpenseCategory = 'Rent' | 'Staff Salary' | 'Sabzi / Gosht' | 'Gas' | 'Other'
 
 export type Expense = {

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react'
 import {
   initialRestaurantData,
+  pruneCompletedOrdersOlderThanOneWeek,
   type Expense,
   type InventoryItem,
   type DailyClosing,
@@ -284,6 +285,17 @@ function App() {
   }, [data, loading, storageError])
 
   useEffect(() => {
+    if (loading) return
+    const timer = window.setInterval(() => {
+      setData((current) => {
+        const orders = pruneCompletedOrdersOlderThanOneWeek(current.orders)
+        return orders.length === current.orders.length ? current : { ...current, orders }
+      })
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [loading])
+
+  useEffect(() => {
     window.localStorage.setItem('mehfil-inventory', JSON.stringify(inventory))
   }, [inventory])
 
@@ -336,10 +348,10 @@ function App() {
       ...payload.restaurantData,
       tables: payload.restaurantData.tables ?? initialRestaurantData.tables,
       closings: payload.restaurantData.closings ?? [],
-      orders: (payload.restaurantData.orders ?? []).map((order) => ({
+      orders: pruneCompletedOrdersOlderThanOneWeek((payload.restaurantData.orders ?? []).map((order) => ({
         ...order,
         shift: order.shift ?? payload.restaurantData.settings?.shift ?? 'Morning',
-      })),
+      }))),
       cart: current.cart,
       orderType: current.orderType,
       selectedTable: current.selectedTable,
@@ -1164,20 +1176,23 @@ function App() {
       return
     }
 
-    const match = accounts.find(
-      (account) =>
-        account.username.toLowerCase() === loginForm.username.trim().toLowerCase() &&
-        account.password === loginForm.password,
+    const account = accounts.find(
+      (savedAccount) => savedAccount.username.toLowerCase() === loginForm.username.trim().toLowerCase(),
     )
 
-    if (!match) {
-      notify('Incorrect login', 'Check your username and password or ask the restaurant owner.')
+    if (!account) {
+      notify('Invalid username', 'Check your username or ask the restaurant owner.')
       return
     }
 
-    setLoggedInUser(match)
-    setScreen(match.role === 'owner' ? 'dashboard' : 'pos')
-    notify('Welcome back', `${match.displayName} signed in.`)
+    if (account.password !== loginForm.password) {
+      notify('Invalid password', 'The password you entered is incorrect. Please try again.')
+      return
+    }
+
+    setLoggedInUser(account)
+    setScreen(account.role === 'owner' ? 'dashboard' : 'pos')
+    notify('Welcome back', `${account.displayName} signed in.`)
   }
 
   const handleCreateFirstOwner = (event: React.FormEvent<HTMLFormElement>) => {
@@ -2903,7 +2918,10 @@ function ReportsPanel({
           {periodClosings.length ? periodClosings.map((closing) => (
             <button type="button" className="stack-row saved-closing-row" key={closing.id} onClick={() => { setSelectedClosing(closing); setSelectedDate(closing.date) }}>
               <div><strong>{closing.date} · Daily closing</strong><small>Closed by {closing.closedBy} · {formatTime(closing.closedAt)} · Cash {formatCurrency(closing.totalCash)} · Easypaisa {formatCurrency(closing.totalEasypaisa)} · Bank {formatCurrency(closing.totalBank)}</small></div>
-              <span className="stack-tag">{formatCurrency(closing.profit)} profit</span>
+              <span className="closing-totals">
+                <span>Revenue {formatCurrency(closing.totalSale)}</span>
+                <span>Profit {formatCurrency(closing.profit)}</span>
+              </span>
             </button>
           )) : <div className="empty-box">No saved closings in this period.</div>}
         </div>

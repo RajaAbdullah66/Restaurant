@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zaiqa-shell-v3'
+const CACHE_NAME = 'zaiqa-shell-v4'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icons.svg']
 
 self.addEventListener('install', (event) => {

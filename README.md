@@ -61,6 +61,7 @@ Never put a Supabase `service_role` or secret key in this app. The publishable/a
 - Inventory can also be adjusted manually by adding stock, recording ingredient use, or setting a corrected stock count. Manual adjustments are kept in stock history.
 - Cashiers can edit an item’s cart rate and discount before generating the bill; the generated bill freezes those prices and discount.
 - “Other” expenses require a name. Reports can be viewed and printed for any selected date, and include order details, sales by payment channel, expenses, estimated item cost, and estimated profit.
+- Paid and cancelled order details are retained for seven days, then pruned from the device and shared snapshot. Active orders and saved daily-closing summaries are kept; saved closings show their total revenue and profit/loss.
 - Profit is estimated as paid sales minus logged expenses and saved item costs. Enter actual opening stock, recipes, and item costs before relying on inventory and profit figures.
 - Older **Account** and **Card** payments are included under Bank in reports.
 
