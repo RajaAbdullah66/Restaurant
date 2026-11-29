@@ -1,3 +1,5 @@
+import { menuCatalog } from './menuCatalog'
+
 export const categoryNames = [
   'Breakfast',
   'Lunch / Dinner',
@@ -165,7 +167,7 @@ export const defaultExpenses: Expense[] = []
 
 export const initialRestaurantData: RestaurantData = {
   tables: [],
-  menu: [],
+  menu: menuCatalog,
   orders: [],
   closings: [],
   cart: [],

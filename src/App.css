@@ -1717,6 +1717,45 @@ p {
   background: linear-gradient(90deg, #7ab590, #3d7f5b);
 }
 
+.inventory-cost-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.inventory-cost-editor label {
+  display: grid;
+  gap: 5px;
+  color: #78877c;
+  font-size: 8px;
+  font-weight: 600;
+}
+
+.inventory-cost-editor input {
+  width: 100%;
+  min-height: 31px;
+  padding: 0 8px;
+  border: 1px solid #e2e9e2;
+  border-radius: 7px;
+  color: #43594a;
+  background: #fff;
+  font-size: 10px;
+}
+
+.inventory-cost-editor button {
+  min-height: 31px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  color: #8a6b41;
+  background: #fff2e0;
+  font-size: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .page-heading {
   display: flex;
   min-height: 78px;
@@ -2243,6 +2282,99 @@ p {
 }
 
 .recipe-editor .form-grid { margin-top: 12px; }
+
+.menu-list-entry {
+  display: grid;
+}
+
+.menu-list-entry .stack-row {
+  flex-wrap: wrap;
+}
+
+.menu-recipe-editor {
+  margin: 0 0 8px;
+}
+
+.recipe-editor-content > p {
+  margin: 10px 0;
+  line-height: 1.5;
+}
+
+.recipe-ingredient-list {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.recipe-ingredient-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, 130px) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid #e8eee8;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.recipe-ingredient-row > div {
+  display: grid;
+  gap: 3px;
+}
+
+.recipe-ingredient-row strong,
+.recipe-new-ingredient > strong {
+  color: #43594a;
+  font-size: 10px;
+}
+
+.recipe-ingredient-row small {
+  color: #8d9a92;
+  font-size: 9px;
+}
+
+.recipe-ingredient-row input,
+.menu-variant-editor input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #dfe7df;
+  border-radius: 7px;
+  color: #354c3c;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+}
+
+.recipe-ingredient-form {
+  align-items: end;
+}
+
+.recipe-ingredient-form .recipe-add-button,
+.recipe-new-ingredient .recipe-add-button {
+  min-height: 40px;
+}
+
+.recipe-new-ingredient {
+  padding-top: 10px;
+  border-top: 1px solid #e8eee8;
+}
+
+.recipe-empty {
+  color: #87958a;
+}
+
+.recipe-error {
+  color: #a64b3c;
+}
+
+.menu-variant-editor {
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) minmax(75px, 100px);
+  gap: 5px;
+  min-width: 190px;
+}
 
 .closing-submitted input {
   min-height: 34px;

@@ -10,6 +10,7 @@ const databaseName = 'mehfil-restaurant'
 const storeName = 'workspace'
 const recordKey = 'restaurant-data'
 export const clientDataResetKey = 'zaiqa-client-data-reset-v1'
+export const menuCatalogSeedKey = 'zaiqa-pdf-menu-seed-v1'
 
 interface RestaurantDatabase extends DBSchema {
   workspace: {
@@ -51,7 +52,15 @@ export async function prepareClientDataReset(): Promise<void> {
 export async function loadRestaurantData(): Promise<RestaurantData> {
   const db = await database
   const savedData = await db.get(storeName, recordKey)
-  if (!savedData) return initialRestaurantData
+  if (!savedData) {
+    window.localStorage.setItem(menuCatalogSeedKey, 'done')
+    return initialRestaurantData
+  }
+
+  const savedMenu = savedData.menu ?? initialRestaurantData.menu
+  const seedEmptyMenu = window.localStorage.getItem(menuCatalogSeedKey) !== 'done' &&
+    savedMenu.length === 0
+  const menu = seedEmptyMenu ? initialRestaurantData.menu : savedMenu
 
   const settings = {
     ...defaultRestaurantSettings,
@@ -61,7 +70,7 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
       ? defaultRestaurantSettings.restaurantName
       : savedData.settings?.restaurantName ?? defaultRestaurantSettings.restaurantName,
   }
-  return {
+  const restaurantData = {
     ...initialRestaurantData,
     ...savedData,
     taxRate: savedData.taxRate ?? initialRestaurantData.taxRate,
@@ -80,7 +89,7 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
     }))),
     settings,
     expenses: savedData.expenses ?? initialRestaurantData.expenses,
-    menu: (savedData.menu ?? initialRestaurantData.menu).map((item) => {
+    menu: menu.map((item) => {
       const defaultVariants = initialRestaurantData.menu.find((entry) => entry.id === item.id)?.variants
       return !item.variants?.length && defaultVariants?.length
         ? { ...item, variants: defaultVariants }
@@ -88,6 +97,9 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
     }),
     thankYouMessage: savedData.thankYouMessage ?? initialRestaurantData.thankYouMessage,
   }
+  if (seedEmptyMenu) await db.put(storeName, { ...savedData, menu }, recordKey)
+  window.localStorage.setItem(menuCatalogSeedKey, 'done')
+  return restaurantData
 }
 
 export function saveRestaurantData(data: RestaurantData): Promise<void> {

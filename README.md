@@ -14,8 +14,8 @@ The app remains usable when offline. IndexedDB and local storage remain the loca
 
 ## First launch for the restaurant
 
-- There are no pre-filled staff accounts, menu items, ingredients, tables, orders, or expenses. After license activation, create the restaurant's first Owner username and password on the login screen. Add the Cashier account from Settings.
-- Enter the real tables, menu prices, recipes, opening stock, and ingredient costs before using POS or profit reports.
+- There are no pre-filled staff accounts, ingredients, tables, orders, or expenses. The menu is preloaded from the restaurant's supplied menu; the three Mundi Kabab entries with unreadable prices stay unavailable until their prices are entered. After license activation, create the restaurant's first Owner username and password on the login screen. Add the Cashier account from Settings.
+- Review the imported menu prices and the two cold-drink rate labels, then enter the real tables, recipes, opening stock, and ingredient costs before relying on inventory or profit reports.
 - This release performs a one-time reset of existing device-local test data and app accounts. It preserves the license and connection settings. It does not silently erase the cloud snapshot: if cloud data differs after the reset, the Owner chooses whether to keep the online copy or start fresh across devices.
 - Staff accounts are stored per device and are not part of cloud sync. Create the required Owner/Cashier account on each device.
 - The installed mobile app name is **Zaiqa**. If an older name remains on the home screen, remove the old PWA shortcut and install it again after the update.
@@ -54,15 +54,16 @@ Never put a Supabase `service_role` or secret key in this app. The publishable/a
 
 ## Menu, inventory, and reports
 
-- When adding a menu item, optional Half and Full prices create click-to-order serving-size cards. The recipe editor accepts ingredient amounts per full serving; Half uses half of those amounts.
+- When adding a menu item, optional Half and Full prices create click-to-order serving-size cards. Recipes can be added while creating a dish or edited later; ingredient amounts are per full serving, and smaller serving variants use their configured recipe multiplier.
+- Recipe ingredients can be selected from Inventory or created directly in the recipe editor. Newly created ingredients start with zero stock and zero cost; add opening stock and actual unit costs from Inventory before selling dishes that use them. Removing an ingredient from a recipe does not delete the inventory record.
 - Menu categories can be typed while adding a dish. Existing category names are reused regardless of letter case; new names create new POS categories.
 - New menu items have no default recipe. Set the restaurant's actual recipes and opening stock before using inventory figures for purchasing or service decisions. Items without a recipe do not deduct ingredients.
-- Inventory deductions occur when an order is sent to the kitchen. Orders are blocked if their recipe would drive tracked stock below zero. Inventory cost and estimated profit use saved menu-item cost estimates.
+- Inventory deductions occur when an order is sent to the kitchen. Orders are blocked if their recipe would drive tracked stock below zero. Inventory value uses its saved unit costs, and recipe-based order costs use those costs when the order is created.
 - Inventory can also be adjusted manually by adding stock, recording ingredient use, or setting a corrected stock count. Manual adjustments are kept in stock history.
 - Cashiers can edit an item’s cart rate and discount before generating the bill; the generated bill freezes those prices and discount.
 - “Other” expenses require a name. Reports can be viewed and printed for any selected date, and include order details, sales by payment channel, expenses, estimated item cost, and estimated profit.
 - Paid and cancelled order details are retained for seven days, then pruned from the device and shared snapshot. Active orders and saved daily-closing summaries are kept; saved closings show their total revenue and profit/loss.
-- Profit is estimated as paid sales minus logged expenses and saved item costs. Enter actual opening stock, recipes, and item costs before relying on inventory and profit figures.
+- Profit is estimated as paid sales minus logged expenses and item costs. Orders with recipes calculate item cost from their recipe quantities and the inventory unit costs saved when the order is created; dishes without recipes use their saved menu-item cost estimate. Enter actual opening stock, recipes, and unit costs before relying on inventory and profit figures.
 - Older **Account** and **Card** payments are included under Bank in reports.
 
 ## Roles and access

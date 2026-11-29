@@ -758,7 +758,6 @@ function App() {
               name: menuItem.name,
               emoji: menuItem.emoji,
               price: entry.price ?? menuItem.price,
-              unitCost: menuItem.unitCost,
               quantity: entry.quantity,
               recipe: (() => {
                 const [baseId, variantId] = menuItem.id.split('::')
@@ -766,6 +765,22 @@ function App() {
                 const variant = base?.variants?.find((item) => item.id === variantId)
                 const recipe = base?.recipe
                 return recipe ? Object.fromEntries(Object.entries(recipe).map(([name, amount]) => [name, (amount ?? 0) * (variant?.recipeMultiplier ?? 1)])) : undefined
+              })(),
+              unitCost: (() => {
+                const [baseId, variantId] = menuItem.id.split('::')
+                const base = data.menu.find((item) => item.id === baseId)
+                const variant = base?.variants?.find((item) => item.id === variantId)
+                const recipe = base?.recipe
+                if (!recipe || !Object.keys(recipe).length) return menuItem.unitCost
+                const scaledRecipe = Object.fromEntries(
+                  Object.entries(recipe).map(([name, amount]) => [name, amount * (variant?.recipeMultiplier ?? 1)]),
+                )
+                if (Object.keys(scaledRecipe).some((name) => !inventory.some((ingredient) => ingredient.name === name))) {
+                  return menuItem.unitCost
+                }
+                return Object.entries(scaledRecipe).reduce((cost, [name, amount]) => (
+                  cost + amount * (inventory.find((ingredient) => ingredient.name === name)?.unitCost ?? 0)
+                ), 0)
               })(),
             },
           ]
@@ -870,6 +885,19 @@ function App() {
       },
     ])
     notify('Inventory item added', `${name} is ready to track.`)
+    return true
+  }
+
+  const updateInventoryUnitCost = (itemName: string, unitCost: number) => {
+    if (!Number.isFinite(unitCost) || unitCost < 0) {
+      notify('Invalid unit cost', 'Enter a non-negative cost per inventory unit.')
+      return false
+    }
+    const roundedCost = Number(unitCost.toFixed(2))
+    setInventory((currentInventory) => currentInventory.map((item) =>
+      item.name === itemName ? { ...item, unitCost: roundedCost } : item,
+    ))
+    notify('Unit cost updated', `${itemName}: ${formatCurrency(roundedCost)} per unit.`)
     return true
   }
 
@@ -1571,6 +1599,7 @@ function App() {
             inventory={inventory}
             onAdjustInventory={(itemName, amount, note) => adjustInventory(itemName, amount, note)}
             onAddInventoryItem={addInventoryItem}
+            onUpdateUnitCost={updateInventoryUnitCost}
           />
         ) : screen === 'kitchen' ? (
           <KitchenDisplay
@@ -1588,6 +1617,7 @@ function App() {
           <MenuManagerPanel
             menu={data.menu}
             inventory={inventory}
+            onAddInventoryItem={addInventoryItem}
             onUpdateMenu={(nextMenu) => updateData((current) => ({ ...current, menu: nextMenu }))}
           />
         ) : screen === 'expenses' ? (
@@ -2305,12 +2335,15 @@ function InventoryPanel({
   inventory,
   onAdjustInventory,
   onAddInventoryItem,
+  onUpdateUnitCost,
 }: {
   inventory: InventoryItem[]
   onAdjustInventory: (name: string, amount: number, note: string) => void
   onAddInventoryItem: (item: Omit<InventoryItem, 'history'>) => boolean
+  onUpdateUnitCost: (name: string, unitCost: number) => boolean
 }) {
   const [quantities, setQuantities] = useState<Record<string, string>>({})
+  const [unitCosts, setUnitCosts] = useState<Record<string, string>>({})
   const [showLowStockOnly, setShowLowStockOnly] = useState(false)
   const [newItem, setNewItem] = useState({ name: '', unit: 'kg', stock: '0', alertThreshold: '1', unitCost: '0' })
   const [addItemError, setAddItemError] = useState('')
@@ -2419,6 +2452,30 @@ function InventoryPanel({
             <div className="inventory-bar">
               <span style={{ width: `${Math.min(100, (item.stock / (item.alertThreshold * 2)) * 100)}%` }} />
             </div>
+            <div className="inventory-cost-editor">
+              <label>
+                <span>Cost per {item.unit} (Rs)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  aria-label={`Cost per ${item.unit} for ${item.name}`}
+                  value={unitCosts[item.name] ?? String(item.unitCost)}
+                  onChange={(event) => setUnitCosts((current) => ({ ...current, [item.name]: event.target.value }))}
+                />
+              </label>
+              <button type="button" className="secondary" disabled={
+                (unitCosts[item.name] ?? String(item.unitCost)).trim() === '' ||
+                !Number.isFinite(Number(unitCosts[item.name] ?? item.unitCost)) ||
+                Number(unitCosts[item.name] ?? item.unitCost) < 0
+              } onClick={() => {
+                const enteredCost = unitCosts[item.name] ?? String(item.unitCost)
+                const unitCost = Number(enteredCost)
+                if (enteredCost.trim() !== '' && onUpdateUnitCost(item.name, unitCost)) {
+                  setUnitCosts((current) => ({ ...current, [item.name]: String(unitCost) }))
+                }
+              }}>Save cost</button>
+            </div>
             <div className="inventory-actions">
               <input
                 type="number"
@@ -2456,13 +2513,188 @@ function InventoryPanel({
   )
 }
 
+function MenuRecipeEditor({
+  recipe,
+  inventory,
+  onChange,
+  onAddInventoryItem,
+}: {
+  recipe: Record<string, number>
+  inventory: InventoryItem[]
+  onChange: (nextRecipe: Record<string, number>) => void
+  onAddInventoryItem: (item: Omit<InventoryItem, 'history'>) => boolean
+}) {
+  const [existingIngredient, setExistingIngredient] = useState('')
+  const [existingAmount, setExistingAmount] = useState('')
+  const [newIngredient, setNewIngredient] = useState({ name: '', unit: 'kg', amount: '' })
+  const [error, setError] = useState('')
+  const recipeEntries = Object.entries(recipe).filter(([, amount]) => Number(amount) > 0)
+  const availableIngredients = inventory.filter((item) => !recipeEntries.some(([name]) => name === item.name))
+
+  const addIngredientToRecipe = (name: string, amount: number) => {
+    if (recipeEntries.some(([entryName]) => entryName === name)) {
+      setError(`${name} is already in this recipe.`)
+      return false
+    }
+    onChange({ ...recipe, [name]: amount })
+    setError('')
+    return true
+  }
+
+  const addExistingIngredient = () => {
+    const amount = Number(existingAmount)
+    if (!existingIngredient || !Number.isFinite(amount) || amount <= 0) {
+      setError('Choose an ingredient and enter an amount greater than zero.')
+      return
+    }
+    if (addIngredientToRecipe(existingIngredient, amount)) {
+      setExistingIngredient('')
+      setExistingAmount('')
+    }
+  }
+
+  const createIngredient = () => {
+    const name = newIngredient.name.trim()
+    const unit = newIngredient.unit.trim()
+    const amount = Number(newIngredient.amount)
+    if (!name || !unit || !Number.isFinite(amount) || amount <= 0) {
+      setError('Enter an ingredient name, unit, and recipe amount greater than zero.')
+      return
+    }
+
+    const existing = inventory.find((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())
+    if (existing) {
+      if (addIngredientToRecipe(existing.name, amount)) {
+        setNewIngredient({ name: '', unit: 'kg', amount: '' })
+      }
+      return
+    }
+
+    if (!onAddInventoryItem({ name, unit, stock: 0, alertThreshold: 1, unitCost: 0 })) {
+      setError(`${name} could not be added. Check the inventory list and try again.`)
+      return
+    }
+    if (addIngredientToRecipe(name, amount)) {
+      setNewIngredient({ name: '', unit: 'kg', amount: '' })
+    }
+  }
+
+  const updateAmount = (name: string, value: string) => {
+    const amount = Number(value)
+    if (!value || !Number.isFinite(amount) || amount <= 0) {
+      const nextRecipe = { ...recipe }
+      delete nextRecipe[name]
+      onChange(nextRecipe)
+      return
+    }
+    onChange({ ...recipe, [name]: amount })
+  }
+
+  const removeIngredient = (name: string) => {
+    const nextRecipe = { ...recipe }
+    delete nextRecipe[name]
+    onChange(nextRecipe)
+  }
+
+  return (
+    <div className="recipe-editor-content">
+      <p>Amounts are per full serving. New ingredients start with zero stock; add stock later from Inventory before selling dishes that use them.</p>
+      {recipeEntries.length > 0 ? (
+        <div className="recipe-ingredient-list">
+          {recipeEntries.map(([name, amount]) => {
+            const inventoryItem = inventory.find((item) => item.name === name)
+            return (
+              <div key={name} className="recipe-ingredient-row">
+                <div>
+                  <strong>{name}</strong>
+                  <small>{inventoryItem?.unit ?? 'unit'} per full serving</small>
+                </div>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={amount}
+                  aria-label={`${name} amount per full serving`}
+                  onChange={(event) => updateAmount(name, event.target.value)}
+                />
+                <button type="button" className="chip danger" onClick={() => removeIngredient(name)}>
+                  Remove
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <p className="recipe-empty">No ingredients added yet.</p>
+      )}
+
+      <div className="form-grid recipe-ingredient-form">
+        <label>
+          <span>Add existing ingredient</span>
+          <select value={existingIngredient} onChange={(event) => setExistingIngredient(event.target.value)}>
+            <option value="">Choose ingredient</option>
+            {availableIngredients.map((item) => (
+              <option key={item.name} value={item.name}>{item.name} ({item.unit})</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Amount per full serving</span>
+          <input
+            type="number"
+            min="0.01"
+            step="0.01"
+            value={existingAmount}
+            onChange={(event) => setExistingAmount(event.target.value)}
+            placeholder="e.g. 0.25"
+          />
+        </label>
+        <button type="button" className="secondary recipe-add-button" disabled={!availableIngredients.length} onClick={addExistingIngredient}>
+          Add ingredient
+        </button>
+      </div>
+
+      <div className="recipe-new-ingredient">
+        <strong>Create a new ingredient</strong>
+        <div className="form-grid">
+          <label>
+            <span>Ingredient name</span>
+            <input value={newIngredient.name} onChange={(event) => setNewIngredient((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. Chicken" />
+          </label>
+          <label>
+            <span>Unit</span>
+            <input value={newIngredient.unit} onChange={(event) => setNewIngredient((current) => ({ ...current, unit: event.target.value }))} placeholder="kg, g, litre, piece" />
+          </label>
+          <label>
+            <span>Amount per full serving</span>
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={newIngredient.amount}
+              onChange={(event) => setNewIngredient((current) => ({ ...current, amount: event.target.value }))}
+              placeholder="e.g. 1"
+            />
+          </label>
+          <button type="button" className="secondary recipe-add-button" onClick={createIngredient}>
+            Create & add to recipe
+          </button>
+        </div>
+      </div>
+      {error && <p className="form-hint recipe-error" role="alert">{error}</p>}
+    </div>
+  )
+}
+
 function MenuManagerPanel({
   menu,
   inventory,
+  onAddInventoryItem,
   onUpdateMenu,
 }: {
   menu: MenuItem[]
   inventory: InventoryItem[]
+  onAddInventoryItem: (item: Omit<InventoryItem, 'history'>) => boolean
   onUpdateMenu: (nextMenu: MenuItem[]) => void
 }) {
   const [form, setForm] = useState({
@@ -2475,7 +2707,10 @@ function MenuManagerPanel({
   })
   const [recipe, setRecipe] = useState<Record<string, string>>({})
   const [editingPrice, setEditingPrice] = useState<{ id: string; value: string } | null>(null)
-  const [editingVariants, setEditingVariants] = useState<{ id: string; half: string; full: string } | null>(null)
+  const [editingVariants, setEditingVariants] = useState<{
+    id: string
+    variants: Array<{ id: string; name: string; price: string; unitCost: number; recipeMultiplier: number }>
+  } | null>(null)
 
   const addMenuItem = () => {
     const price = Number(form.price)
@@ -2556,21 +2791,16 @@ function MenuManagerPanel({
           </div>
           <details className="recipe-editor">
             <summary>Inventory recipe (amount used per full serving)</summary>
-            <div className="form-grid">
-              {inventory.map((item) => (
-                <label key={item.name}>
-                  <span>{item.name} ({item.unit})</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={recipe[item.name] ?? ''}
-                    onChange={(event) => setRecipe((current) => ({ ...current, [item.name]: event.target.value }))}
-                    placeholder="0"
-                  />
-                </label>
+            <MenuRecipeEditor
+              recipe={Object.fromEntries(
+                Object.entries(recipe).filter(([, amount]) => Number(amount) > 0).map(([name, amount]) => [name, Number(amount)]),
+              )}
+              inventory={inventory}
+              onChange={(nextRecipe) => setRecipe(Object.fromEntries(
+                Object.entries(nextRecipe).map(([name, amount]) => [name, String(amount)]),
               ))}
-            </div>
+              onAddInventoryItem={onAddInventoryItem}
+            />
           </details>
           {Boolean(form.halfPrice) !== Boolean(form.fullPrice) && <p className="form-hint">Enter both Half and Full prices, or leave both blank.</p>}
           <button className="primary-button" type="button" onClick={addMenuItem} disabled={!form.name.trim() || !form.category.trim() || Number(form.price) <= 0 || Boolean(form.halfPrice) !== Boolean(form.fullPrice)}>Add item</button>
@@ -2580,78 +2810,101 @@ function MenuManagerPanel({
           <h2>Live menu</h2>
           <div className="stack-list">
             {menu.map((item) => (
-              <div key={item.id} className="stack-row">
-                <span className="stack-emoji">{item.emoji}</span>
-                <div>
-                  <strong>{item.name}</strong>
-                  <small>{item.category} · {formatCurrency(item.price)}{item.variants?.length ? ` · ${item.variants.map((variant) => `${variant.name} ${formatCurrency(variant.price)}`).join(' / ')}` : ''}</small>
+              <div key={item.id} className="menu-list-entry">
+                <div className="stack-row">
+                  <span className="stack-emoji">{item.emoji}</span>
+                  <div>
+                    <strong>{item.name}</strong>
+                    <small>{item.category} · {item.price > 0 ? formatCurrency(item.price) : 'Price not set'}{item.variants?.length ? ` · ${item.variants.map((variant) => `${variant.name} ${formatCurrency(variant.price)}`).join(' / ')}` : ''}</small>
+                  </div>
+                  {item.variants?.length ? editingVariants?.id === item.id ? (
+                    <>
+                      {editingVariants.variants.map((variant) => (
+                        <div key={variant.id} className="menu-variant-editor">
+                          <input
+                            aria-label={`${variant.name} variant name for ${item.name}`}
+                            value={variant.name}
+                            onChange={(event) => setEditingVariants((current) => current && ({
+                              ...current,
+                              variants: current.variants.map((entry) => entry.id === variant.id ? { ...entry, name: event.target.value } : entry),
+                            }))}
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            aria-label={`${variant.name} price for ${item.name}`}
+                            value={variant.price}
+                            onChange={(event) => setEditingVariants((current) => current && ({
+                              ...current,
+                              variants: current.variants.map((entry) => entry.id === variant.id ? { ...entry, price: event.target.value } : entry),
+                            }))}
+                          />
+                        </div>
+                      ))}
+                      <button type="button" className="chip success" disabled={editingVariants.variants.some((variant) => !variant.name.trim() || !Number.isFinite(Number(variant.price)) || Number(variant.price) <= 0)} onClick={() => {
+                        const variants = editingVariants.variants.map((variant) => ({ ...variant, price: Number(variant.price) }))
+                        const baseVariant = variants.find((variant) => variant.id === 'full') ?? variants[0]
+                        onUpdateMenu(menu.map((entry) => entry.id === item.id ? {
+                          ...entry,
+                          price: baseVariant?.price ?? entry.price,
+                          unitCost: baseVariant?.unitCost ?? entry.unitCost,
+                          variants,
+                        } : entry))
+                        setEditingVariants(null)
+                      }}>Save sizes</button>
+                      <button type="button" className="chip" onClick={() => setEditingVariants(null)}>Cancel</button>
+                    </>
+                  ) : (
+                    <button type="button" className="chip" onClick={() => setEditingVariants({
+                      id: item.id,
+                      variants: item.variants?.map((variant) => ({ ...variant, price: String(variant.price) })) ?? [],
+                    })}>Edit sizes</button>
+                  ) : editingPrice?.id === item.id ? (
+                    <>
+                      <input
+                        type="number"
+                        min="1"
+                        aria-label={`New price for ${item.name}`}
+                        value={editingPrice.value}
+                        onChange={(event) => setEditingPrice({ id: item.id, value: event.target.value })}
+                      />
+                      <button type="button" className="chip success" disabled={!Number.isFinite(Number(editingPrice.value)) || Number(editingPrice.value) <= 0} onClick={() => {
+                        const price = Number(editingPrice.value)
+                        if (price > 0) onUpdateMenu(menu.map((entry) => entry.id === item.id ? { ...entry, price, available: true } : entry))
+                        setEditingPrice(null)
+                      }}>Save price</button>
+                    </>
+                  ) : (
+                    <button type="button" className="chip" onClick={() => setEditingPrice({ id: item.id, value: String(item.price || '') })}>Edit price</button>
+                  )}
+                  <button
+                    type="button"
+                    className={item.available ? 'chip success' : 'chip muted'}
+                    disabled={item.price <= 0}
+                    onClick={() => onUpdateMenu(menu.map((entry) => entry.id === item.id ? { ...entry, available: !entry.available } : entry))}
+                  >
+                    {item.price <= 0 ? 'Set price first' : item.available ? 'Available' : 'Out of stock'}
+                  </button>
+                  <button
+                    type="button"
+                    className="chip danger"
+                    onClick={() => onUpdateMenu(menu.filter((entry) => entry.id !== item.id))}
+                  >
+                    Delete
+                  </button>
                 </div>
-                {item.variants?.length ? editingVariants?.id === item.id ? (
-                  <>
-                    <input
-                      type="number"
-                      min="1"
-                      aria-label={`Half serving price for ${item.name}`}
-                      value={editingVariants.half}
-                      onChange={(event) => setEditingVariants({ ...editingVariants, half: event.target.value })}
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      aria-label={`Full serving price for ${item.name}`}
-                      value={editingVariants.full}
-                      onChange={(event) => setEditingVariants({ ...editingVariants, full: event.target.value })}
-                    />
-                    <button type="button" className="chip success" disabled={Number(editingVariants.half) <= 0 || Number(editingVariants.full) <= 0} onClick={() => {
-                      onUpdateMenu(menu.map((entry) => entry.id === item.id ? {
-                        ...entry,
-                        variants: entry.variants?.map((variant) => ({
-                          ...variant,
-                          price: Number(variant.id === 'half' ? editingVariants.half : editingVariants.full),
-                        })),
-                      } : entry))
-                      setEditingVariants(null)
-                    }}>Save sizes</button>
-                    <button type="button" className="chip" onClick={() => setEditingVariants(null)}>Cancel</button>
-                  </>
-                ) : (
-                  <button type="button" className="chip" onClick={() => setEditingVariants({
-                    id: item.id,
-                    half: String(item.variants?.find((variant) => variant.id === 'half')?.price ?? ''),
-                    full: String(item.variants?.find((variant) => variant.id === 'full')?.price ?? ''),
-                  })}>Edit size prices</button>
-                ) : editingPrice?.id === item.id ? (
-                  <>
-                    <input
-                      type="number"
-                      min="1"
-                      aria-label={`New price for ${item.name}`}
-                      value={editingPrice.value}
-                      onChange={(event) => setEditingPrice({ id: item.id, value: event.target.value })}
-                    />
-                    <button type="button" className="chip success" onClick={() => {
-                      const price = Number(editingPrice.value)
-                      if (price > 0) onUpdateMenu(menu.map((entry) => entry.id === item.id ? { ...entry, price } : entry))
-                      setEditingPrice(null)
-                    }}>Save price</button>
-                  </>
-                ) : (
-                  <button type="button" className="chip" onClick={() => setEditingPrice({ id: item.id, value: String(item.price) })}>Edit price</button>
-                )}
-                <button
-                  type="button"
-                  className={item.available ? 'chip success' : 'chip muted'}
-                  onClick={() => onUpdateMenu(menu.map((entry) => entry.id === item.id ? { ...entry, available: !entry.available } : entry))}
-                >
-                  {item.available ? 'Available' : 'Out of stock'}
-                </button>
-                <button
-                  type="button"
-                  className="chip danger"
-                  onClick={() => onUpdateMenu(menu.filter((entry) => entry.id !== item.id))}
-                >
-                  Delete
-                </button>
+                <details className="recipe-editor menu-recipe-editor">
+                  <summary>Edit recipe · {Object.values(item.recipe ?? {}).filter((amount) => amount > 0).length} ingredients</summary>
+                  <MenuRecipeEditor
+                    recipe={item.recipe ?? {}}
+                    inventory={inventory}
+                    onChange={(nextRecipe) => onUpdateMenu(menu.map((entry) => entry.id === item.id ? {
+                      ...entry,
+                      recipe: Object.keys(nextRecipe).length ? nextRecipe : undefined,
+                    } : entry))}
+                    onAddInventoryItem={onAddInventoryItem}
+                  />
+                </details>
               </div>
             ))}
           </div>
