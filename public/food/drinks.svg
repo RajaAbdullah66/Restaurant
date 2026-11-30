@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="720" y2="420" gradientUnits="userSpaceOnUse"><stop stop-color="#E7F0D8"/><stop offset="1" stop-color="#B3D0A7"/></linearGradient>
+    <linearGradient id="chai" x1="0" y1="118" x2="0" y2="293" gradientUnits="userSpaceOnUse"><stop stop-color="#E6A04B"/><stop offset="1" stop-color="#8B4724"/></linearGradient>
+    <linearGradient id="glass" x1="395" y1="102" x2="517" y2="314" gradientUnits="userSpaceOnUse"><stop stop-color="#FFF" stop-opacity=".85"/><stop offset="1" stop-color="#C6E4D5" stop-opacity=".42"/></linearGradient>
+    <filter id="shadow" x="93" y="98" width="545" height="340" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="15"/></filter>
+  </defs>
+  <path fill="url(#bg)" d="M0 0h720v420H0z"/>
+  <circle cx="90" cy="61" r="104" fill="#FFF" fill-opacity=".27"/>
+  <ellipse cx="365" cy="345" rx="220" ry="38" fill="#35543D" fill-opacity=".19" filter="url(#shadow)"/>
+  <ellipse cx="256" cy="228" rx="144" ry="110" fill="#F6F0DF"/>
+  <ellipse cx="256" cy="219" rx="126" ry="91" fill="#E5D5B8"/>
+  <ellipse cx="256" cy="211" rx="109" ry="75" fill="#FBF5E9"/>
+  <ellipse cx="256" cy="199" rx="85" ry="53" fill="url(#chai)"/>
+  <path d="M355 194c75-21 97 20 63 58-19 21-43 27-71 21" stroke="#E9DEC8" stroke-width="22"/>
+  <path d="M227 172c17-14 39-17 61-8" stroke="#FFD48A" stroke-linecap="round" stroke-width="8" opacity=".72"/>
+  <path d="m425 143 31-27 31 27-25 164h-31l-24-164h18Z" fill="url(#glass)" stroke="#FFF" stroke-width="7"/>
+  <path d="m429 222 71-8-9 85h-53l-9-77Z" fill="#E58A32"/>
+  <path d="m429 222 71-8" stroke="#FFF5D9" stroke-width="6"/>
+  <path d="m450 126 7 175m-42-159 44-16" stroke="#FFF" stroke-linecap="round" stroke-width="5" opacity=".65"/>
+  <circle cx="541" cy="139" r="39" fill="#F4C957"/><circle cx="541" cy="139" r="29" fill="#FFF3BD"/><circle cx="541" cy="139" r="22" fill="#F8CB4E"/>
+  <path d="M544 107c14-21 34-21 42-18-4 23-18 35-39 30" fill="#548C49"/>
+  <path d="M199 127c-12-16 12-24 2-39m66 39c-13-17 13-25 2-41" stroke="#FFF" stroke-linecap="round" stroke-width="6" opacity=".68"/>
+</svg>

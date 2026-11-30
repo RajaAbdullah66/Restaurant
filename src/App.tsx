@@ -113,6 +113,22 @@ function formatCurrency(value: number) {
   return `Rs ${Math.round(value).toLocaleString('en-PK')}`
 }
 
+function getMenuFoodImage(item: Pick<MenuItem, 'name' | 'category'>) {
+  const category = item.category.toLocaleLowerCase()
+  const name = item.name.toLocaleLowerCase()
+
+  if (/karahi|handi/.test(category) || /karahi|handi/.test(name)) return './food/karahi.svg'
+  if (/bbq|kabab/.test(category) || /kabab|tikka|boti|chargha/.test(name)) return './food/bbq.svg'
+  if (/platter/.test(category) || /platter/.test(name)) return './food/platter.svg'
+  if (/breakfast/.test(category) || /nihari|halwa|channy|puri|paratha|omelette/.test(name)) return './food/breakfast.svg'
+  if (/pulao|rice/.test(category) || /pulao|rice|zarda/.test(name)) return './food/rice.svg'
+  if (/drink|cold/.test(category) || /chai|drink|kahwa|tea/.test(name)) return './food/drinks.svg'
+  if (/tandoor/.test(category) || /naan|roti/.test(name)) return './food/naan.svg'
+  if (/side/.test(category) || /raita|salad|chatni|chutney/.test(name)) return './food/sides.svg'
+  if (/pakistani food/.test(category)) return './food/curry.svg'
+  return './food/karahi.svg'
+}
+
 function formatQuantity(value: number) {
   return Number(value.toFixed(2)).toString()
 }
@@ -1970,6 +1986,13 @@ function App() {
                         aria-label={`Add ${item.name}, ${formatCurrency(item.price)}`}
                       >
                         <span className="menu-card-art">
+                          <img
+                            className="menu-food-image"
+                            src={getMenuFoodImage(item)}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                          />
                           <span className="menu-emoji">{item.emoji}</span>
                           {cartQuantity > 0 && <span className="item-quantity-badge">{cartQuantity}</span>}
                           <span className="menu-add-badge"><Plus size={15} strokeWidth={2.5} /></span>
