@@ -73,6 +73,7 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
   const restaurantData = {
     ...initialRestaurantData,
     ...savedData,
+    deliveryDetails: savedData.deliveryDetails ?? initialRestaurantData.deliveryDetails,
     taxRate: savedData.taxRate ?? initialRestaurantData.taxRate,
     tables: savedData.tables ?? initialRestaurantData.tables,
     selectedTable: savedData.activeOrderId || savedData.cart?.length
@@ -90,10 +91,14 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
     settings,
     expenses: savedData.expenses ?? initialRestaurantData.expenses,
     menu: menu.map((item) => {
-      const defaultVariants = initialRestaurantData.menu.find((entry) => entry.id === item.id)?.variants
-      return !item.variants?.length && defaultVariants?.length
-        ? { ...item, variants: defaultVariants }
-        : item
+      const defaultItem = initialRestaurantData.menu.find((entry) => entry.id === item.id)
+      return {
+        ...item,
+        ...(!item.variants?.length && defaultItem?.variants?.length ? { variants: defaultItem.variants } : {}),
+        ...(!item.platterContents?.length && defaultItem?.platterContents?.length
+          ? { platterContents: defaultItem.platterContents }
+          : {}),
+      }
     }),
     thankYouMessage: savedData.thankYouMessage ?? initialRestaurantData.thankYouMessage,
   }

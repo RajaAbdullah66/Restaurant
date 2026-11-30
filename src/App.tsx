@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -36,6 +36,7 @@ import {
   type Expense,
   type InventoryItem,
   type DailyClosing,
+  type PlatterComponentSelection,
   type MenuCategory,
   type MenuItem,
   type Order,
@@ -43,6 +44,7 @@ import {
   type RestaurantSettings,
 } from './data'
 import { clientDataResetKey, loadRestaurantData, prepareClientDataReset, saveRestaurantData } from './storage'
+import { getPlatterComponentSurcharge, getPlatterSurcharge } from './platterPricing'
 import {
   getSyncFingerprint,
   createSyncPayload,
@@ -235,6 +237,11 @@ function App() {
   const [category, setCategory] = useState('All items')
   const [search, setSearch] = useState('')
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Easypaisa' | 'Bank'>('Cash')
+  const [platterEditor, setPlatterEditor] = useState<{
+    menuItem: MenuItem
+    lineId?: string
+    contents: PlatterComponentSelection[]
+  } | null>(null)
   const [unpaidOrderType, setUnpaidOrderType] = useState<'Takeaway' | 'Delivery' | null>(null)
   const [toast, setToast] = useState<Toast>(null)
   const [printMode, setPrintMode] = useState<PrintMode>(null)
@@ -355,6 +362,7 @@ function App() {
       cart: current.cart,
       orderType: current.orderType,
       selectedTable: current.selectedTable,
+      deliveryDetails: current.deliveryDetails,
       discount: current.discount,
       taxRate: current.taxRate,
       activeOrderId: current.activeOrderId,
@@ -639,9 +647,11 @@ function App() {
         unitCost: variant.unitCost,
       }))
     : [item]), [data.menu])
+  const getCartEntryUnitPrice = (entry: RestaurantData['cart'][number], item?: MenuItem) =>
+    (entry.price ?? item?.price ?? 0) + getPlatterSurcharge(entry.platterContents)
   const cartSubtotal = data.cart.reduce((sum, entry) => {
     const item = menuSelections.find((menuItem) => menuItem.id === entry.menuItemId)
-    return sum + (entry.price ?? item?.price ?? 0) * entry.quantity
+    return sum + getCartEntryUnitPrice(entry, item) * entry.quantity
   }, 0)
   const activeOrder = data.orders.find((order) => order.id === data.activeOrderId)
   const billFinalized = activeOrder?.status === 'billed'
@@ -711,6 +721,24 @@ function App() {
 
   const addItem = (item: MenuItem) => {
     if (billFinalized) return
+    if (item.platterContents?.length) {
+      setPlatterEditor({
+        menuItem: item,
+        contents: item.platterContents.map((component) => {
+          const menuItem = data.menu.find((entry) => entry.id === component.menuItemId)
+          const unitPrice = menuItem?.price ?? 0
+          return {
+            ...component,
+            baseName: component.name,
+            baseMenuItemId: component.menuItemId,
+            includedQuantity: component.cashierSetsQuantity ? null : component.quantity,
+            unitPrice,
+            baseUnitPrice: unitPrice,
+          }
+        }),
+      })
+      return
+    }
     updateData((current) => {
       const existing = current.cart.find((entry) => entry.menuItemId === item.id)
       return {
@@ -726,13 +754,36 @@ function App() {
     })
   }
 
+  const savePlatterContents = (contents: PlatterComponentSelection[]) => {
+    if (!platterEditor) return
+    if (platterEditor.lineId) {
+      updateData((current) => ({
+        ...current,
+        cart: current.cart.map((entry) => entry.lineId === platterEditor.lineId
+          ? { ...entry, platterContents: contents }
+          : entry),
+      }))
+    } else {
+      updateData((current) => ({
+        ...current,
+        cart: [...current.cart, {
+          lineId: crypto.randomUUID(),
+          menuItemId: platterEditor.menuItem.id,
+          quantity: 1,
+          platterContents: contents,
+        }],
+      }))
+    }
+    setPlatterEditor(null)
+  }
+
   const changeQuantity = (itemId: string, delta: number) => {
     if (billFinalized) return
     updateData((current) => ({
       ...current,
       cart: current.cart
         .map((entry) =>
-          entry.menuItemId === itemId
+          (entry.lineId ?? entry.menuItemId) === itemId
             ? { ...entry, quantity: entry.quantity + delta }
             : entry,
         )
@@ -749,20 +800,42 @@ function App() {
       notify('Select a table', 'Add or select an available table before creating this dine-in order.')
       return null
     }
+    if (data.orderType === 'Delivery' && (
+      !data.deliveryDetails.name.trim() ||
+      !data.deliveryDetails.phone.trim() ||
+      !data.deliveryDetails.address.trim()
+    )) {
+      notify('Delivery details required', 'Enter the customer name, contact number, and delivery address.')
+      return null
+    }
     const items = data.cart.flatMap((entry) => {
       const menuItem = menuSelections.find((item) => item.id === entry.menuItemId)
       return menuItem
         ? [
             {
+              ...(entry.lineId ? { lineId: entry.lineId } : {}),
               menuItemId: menuItem.id,
               name: menuItem.name,
               emoji: menuItem.emoji,
-              price: entry.price ?? menuItem.price,
+              price: getCartEntryUnitPrice(entry, menuItem),
+              ...(entry.platterContents ? { platterBasePrice: entry.price ?? menuItem.price } : {}),
               quantity: entry.quantity,
+              ...(entry.platterContents ? { platterContents: entry.platterContents } : {}),
               recipe: (() => {
                 const [baseId, variantId] = menuItem.id.split('::')
                 const base = data.menu.find((item) => item.id === baseId)
                 const variant = base?.variants?.find((item) => item.id === variantId)
+                if (entry.platterContents) {
+                  const recipe = new Map<string, number>()
+                  entry.platterContents.forEach((component) => {
+                    if (component.quantity <= 0 || !component.menuItemId) return
+                    const componentRecipe = data.menu.find((item) => item.id === component.menuItemId)?.recipe
+                    Object.entries(componentRecipe ?? {}).forEach(([name, amount]) => {
+                      recipe.set(name, (recipe.get(name) ?? 0) + amount * component.quantity)
+                    })
+                  })
+                  return recipe.size ? Object.fromEntries(recipe) : undefined
+                }
                 const recipe = base?.recipe
                 return recipe ? Object.fromEntries(Object.entries(recipe).map(([name, amount]) => [name, (amount ?? 0) * (variant?.recipeMultiplier ?? 1)])) : undefined
               })(),
@@ -770,9 +843,18 @@ function App() {
                 const [baseId, variantId] = menuItem.id.split('::')
                 const base = data.menu.find((item) => item.id === baseId)
                 const variant = base?.variants?.find((item) => item.id === variantId)
-                const recipe = base?.recipe
+                const recipe = entry.platterContents
+                  ? entry.platterContents.reduce<Record<string, number>>((accumulator, component) => {
+                      if (component.quantity <= 0 || !component.menuItemId) return accumulator
+                      const componentRecipe = data.menu.find((item) => item.id === component.menuItemId)?.recipe
+                      Object.entries(componentRecipe ?? {}).forEach(([name, amount]) => {
+                        accumulator[name] = (accumulator[name] ?? 0) + amount * component.quantity
+                      })
+                      return accumulator
+                    }, {})
+                  : base?.recipe
                 if (!recipe || !Object.keys(recipe).length) return menuItem.unitCost
-                const scaledRecipe = Object.fromEntries(
+                const scaledRecipe = entry.platterContents ? recipe : Object.fromEntries(
                   Object.entries(recipe).map(([name, amount]) => [name, amount * (variant?.recipeMultiplier ?? 1)]),
                 )
                 if (Object.keys(scaledRecipe).some((name) => !inventory.some((ingredient) => ingredient.name === name))) {
@@ -800,6 +882,11 @@ function App() {
       orderType: data.orderType,
       table: data.orderType === 'Dine-in' ? data.selectedTable : data.orderType,
       items,
+      ...(data.orderType === 'Delivery' ? {
+        customerName: data.deliveryDetails.name.trim(),
+        customerPhone: data.deliveryDetails.phone.trim(),
+        deliveryAddress: data.deliveryDetails.address.trim(),
+      } : {}),
       subtotal: cartSubtotal,
       discount,
       taxRate: data.taxRate ?? 0,
@@ -807,7 +894,10 @@ function App() {
       total: cartTotal,
       status:
         status === 'pending' && existing
-          ? JSON.stringify(existing.items.map(({ menuItemId, quantity }) => [menuItemId, quantity])) === JSON.stringify(items.map(({ menuItemId, quantity }) => [menuItemId, quantity]))
+          ? JSON.stringify(existing.items) === JSON.stringify(items) &&
+            existing.customerName === (data.orderType === 'Delivery' ? data.deliveryDetails.name.trim() : undefined) &&
+            existing.customerPhone === (data.orderType === 'Delivery' ? data.deliveryDetails.phone.trim() : undefined) &&
+            existing.deliveryAddress === (data.orderType === 'Delivery' ? data.deliveryDetails.address.trim() : undefined)
             ? existing.status
             : 'pending'
           : status,
@@ -956,6 +1046,7 @@ function App() {
         : [order, ...current.orders],
       activeOrderId: clearCart ? null : order.id,
       cart: clearCart ? [] : current.cart,
+      deliveryDetails: clearCart ? { name: '', phone: '', address: '' } : current.deliveryDetails,
       discount: clearCart ? 0 : current.discount,
       taxRate: clearCart ? 0 : current.taxRate,
       selectedTable: clearCart ? '' : current.selectedTable,
@@ -1019,6 +1110,7 @@ function App() {
       discount: 0,
       taxRate: 0,
       selectedTable: '',
+      deliveryDetails: { name: '', phone: '', address: '' },
     }))
   }
 
@@ -1053,10 +1145,17 @@ function App() {
           ? order.table
           : current.selectedTable,
       cart: order.items.map((item) => ({
+        ...(item.lineId ? { lineId: item.lineId } : {}),
         menuItemId: item.menuItemId,
         quantity: item.quantity,
-        price: item.price,
+        price: item.platterBasePrice ?? item.price,
+        ...(item.platterContents ? { platterContents: item.platterContents } : {}),
       })),
+      deliveryDetails: {
+        name: order.customerName ?? '',
+        phone: order.customerPhone ?? '',
+        address: order.deliveryAddress ?? '',
+      },
       discount: order.discount,
       taxRate: order.taxRate ?? 0,
     }))
@@ -1131,6 +1230,7 @@ function App() {
       activeOrderId: null,
       cart: [],
       discount: 0,
+      deliveryDetails: { name: '', phone: '', address: '' },
     }))
     setScreen('pos')
     setMobileCartOpen(false)
@@ -1255,7 +1355,14 @@ function App() {
 
   const handleLogout = () => {
     if (data.cart.length && !window.confirm('Sign out and clear the unsaved order draft? Sent orders will remain saved.')) return
-    updateData((current) => ({ ...current, cart: [], activeOrderId: null, discount: 0, selectedTable: '' }))
+    updateData((current) => ({
+      ...current,
+      cart: [],
+      activeOrderId: null,
+      discount: 0,
+      selectedTable: '',
+      deliveryDetails: { name: '', phone: '', address: '' },
+    }))
     setLoggedInUser(null)
     setLoginForm({ username: '', password: '' })
     notify('Signed out', 'You have safely logged out.')
@@ -1799,7 +1906,12 @@ function App() {
                     order.orderType === unpaidOrderType && order.status !== 'paid' && order.status !== 'cancelled',
                   ).map((order) => (
                     <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
-                      <span><strong>{order.number}</strong><small>{order.items.length} dishes · {order.status}</small></span>
+                      <span>
+                        <strong>{order.number}</strong>
+                        <small>{order.orderType === 'Delivery'
+                          ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
+                          : `${order.items.length} dishes · ${order.status}`}</small>
+                      </span>
                       <strong>{formatCurrency(order.total)}</strong>
                     </button>
                   )) : <p className="empty-box">No unpaid {unpaidOrderType.toLowerCase()} orders.</p>}
@@ -1846,7 +1958,9 @@ function App() {
 
                 <div className="menu-grid">
                   {visibleMenu.map((item, index) => {
-                    const cartItem = data.cart.find((entry) => entry.menuItemId === item.id)
+                    const cartQuantity = data.cart
+                      .filter((entry) => entry.menuItemId === item.id)
+                      .reduce((sum, entry) => sum + entry.quantity, 0)
                     return (
                       <button
                         key={item.id}
@@ -1857,7 +1971,7 @@ function App() {
                       >
                         <span className="menu-card-art">
                           <span className="menu-emoji">{item.emoji}</span>
-                          {cartItem && <span className="item-quantity-badge">{cartItem.quantity}</span>}
+                          {cartQuantity > 0 && <span className="item-quantity-badge">{cartQuantity}</span>}
                           <span className="menu-add-badge"><Plus size={15} strokeWidth={2.5} /></span>
                         </span>
                         <span className="menu-card-copy">
@@ -1952,7 +2066,10 @@ function App() {
                       order.orderType === unpaidOrderType && order.status !== 'paid' && order.status !== 'cancelled',
                     ).map((order) => (
                       <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
-                        <span><strong>{order.number}</strong><small>{order.status}</small></span>
+                        <span>
+                          <strong>{order.number}</strong>
+                          <small>{order.orderType === 'Delivery' ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}` : order.status}</small>
+                        </span>
                         <strong>{formatCurrency(order.total)}</strong>
                       </button>
                     ))}
@@ -1970,6 +2087,56 @@ function App() {
                   </div>
                 )}
 
+                {data.orderType === 'Delivery' && (
+                  <section className="delivery-customer-fields" aria-label="Delivery customer information">
+                    <strong>Delivery customer · all fields required</strong>
+                    <label>
+                      <span>Customer name</span>
+                      <input
+                        required
+                        aria-required="true"
+                        value={data.deliveryDetails.name}
+                        disabled={billFinalized}
+                        onChange={(event) => updateData((current) => ({
+                          ...current,
+                          deliveryDetails: { ...current.deliveryDetails, name: event.target.value },
+                        }))}
+                        placeholder="Customer name"
+                      />
+                    </label>
+                    <label>
+                      <span>Contact number</span>
+                      <input
+                        required
+                        aria-required="true"
+                        type="tel"
+                        value={data.deliveryDetails.phone}
+                        disabled={billFinalized}
+                        onChange={(event) => updateData((current) => ({
+                          ...current,
+                          deliveryDetails: { ...current.deliveryDetails, phone: event.target.value },
+                        }))}
+                        placeholder="03xx xxxxxxx"
+                      />
+                    </label>
+                    <label>
+                      <span>Delivery address</span>
+                      <textarea
+                        required
+                        aria-required="true"
+                        rows={2}
+                        value={data.deliveryDetails.address}
+                        disabled={billFinalized}
+                        onChange={(event) => updateData((current) => ({
+                          ...current,
+                          deliveryDetails: { ...current.deliveryDetails, address: event.target.value },
+                        }))}
+                        placeholder="House, street, landmark"
+                      />
+                    </label>
+                  </section>
+                )}
+
                 <div className="order-items">
                   {data.cart.length === 0 ? (
                     <div className="empty-order">
@@ -1982,12 +2149,12 @@ function App() {
                       const item = menuSelections.find((menuItem) => menuItem.id === entry.menuItemId)
                       if (!item) return null
                       return (
-                        <div className="order-line" key={entry.menuItemId}>
+                        <div className="order-line" key={entry.lineId ?? entry.menuItemId}>
                           <span className="order-line-emoji">{item.emoji}</span>
                           <div className="order-line-copy">
                             <strong>{item.name}</strong>
                             {billFinalized ? (
-                              <span>{formatCurrency(activeOrder?.items.find((savedItem) => savedItem.menuItemId === entry.menuItemId)?.price ?? entry.price ?? item.price)} each</span>
+                              <span>{formatCurrency(activeOrder?.items.find((savedItem) => (savedItem.lineId ?? savedItem.menuItemId) === (entry.lineId ?? entry.menuItemId))?.price ?? getCartEntryUnitPrice(entry, item))} each</span>
                             ) : (
                               <label className="cart-price-edit">
                                 <span>Rs</span>
@@ -1996,33 +2163,51 @@ function App() {
                                   type="number"
                                   min="0"
                                   step="1"
-                                  value={entry.price ?? item.price}
+                                  value={getCartEntryUnitPrice(entry, item)}
                                   onChange={(event) => {
                                     const price = Number(event.target.value)
                                     if (!Number.isFinite(price) || price < 0) return
                                     updateData((current) => ({
                                       ...current,
-                                      cart: current.cart.map((cartEntry) => cartEntry.menuItemId === entry.menuItemId
-                                        ? { ...cartEntry, price }
+                                      cart: current.cart.map((cartEntry) => (cartEntry.lineId ?? cartEntry.menuItemId) === (entry.lineId ?? entry.menuItemId)
+                                        ? { ...cartEntry, price: Math.max(0, price - getPlatterSurcharge(cartEntry.platterContents)) }
                                         : cartEntry),
                                     }))
                                   }}
                                 />
                               </label>
                             )}
+                            {entry.platterContents && (
+                              <>
+                                <span className="platter-order-contents">
+                                  {entry.platterContents.filter((component) => component.quantity > 0)
+                                    .map((component) => `${component.quantity}× ${component.name}`).join(' · ') || 'Contents removed'}
+                                </span>
+                                {!billFinalized && (
+                                  <button
+                                    type="button"
+                                    className="platter-edit-button"
+                                    onClick={() => {
+                                      const platter = data.menu.find((menuItem) => menuItem.id === entry.menuItemId)
+                                      if (platter) setPlatterEditor({ menuItem: platter, lineId: entry.lineId, contents: entry.platterContents ?? [] })
+                                    }}
+                                  >Customize platter</button>
+                                )}
+                              </>
+                            )}
                           </div>
                           <div className="quantity-control">
-                              <button type="button" disabled={billFinalized} onClick={() => changeQuantity(item.id, -1)} aria-label={`Remove one ${item.name}`}>
+                              <button type="button" disabled={billFinalized} onClick={() => changeQuantity(entry.lineId ?? item.id, -1)} aria-label={`Remove one ${item.name}`}>
                               <Minus size={13} />
                             </button>
                             <span>{entry.quantity}</span>
-                              <button type="button" disabled={billFinalized} onClick={() => changeQuantity(item.id, 1)} aria-label={`Add one ${item.name}`}>
+                              <button type="button" disabled={billFinalized} onClick={() => changeQuantity(entry.lineId ?? item.id, 1)} aria-label={`Add one ${item.name}`}>
                               <Plus size={13} />
                             </button>
                           </div>
                             <strong className="order-line-total">{formatCurrency(((billFinalized
-                              ? activeOrder?.items.find((savedItem) => savedItem.menuItemId === entry.menuItemId)?.price
-                              : entry.price) ?? item.price) * entry.quantity)}</strong>
+                              ? activeOrder?.items.find((savedItem) => (savedItem.lineId ?? savedItem.menuItemId) === (entry.lineId ?? entry.menuItemId))?.price
+                              : undefined) ?? getCartEntryUnitPrice(entry, item)) * entry.quantity)}</strong>
                         </div>
                       )
                     })
@@ -2230,6 +2415,17 @@ function App() {
         </div>
       )}
 
+      {platterEditor && (
+        <PlatterCustomizer
+          item={platterEditor.menuItem}
+          menu={data.menu}
+          contents={platterEditor.contents}
+          isEditing={Boolean(platterEditor.lineId)}
+          onSave={savePlatterContents}
+          onClose={() => setPlatterEditor(null)}
+        />
+      )}
+
       {printOrder && (
         <section className={`print-document ${printMode ?? ''}`} aria-label="Customer receipt">
           <div className="print-brand">{data.settings.restaurantName.toUpperCase()}</div>
@@ -2237,11 +2433,28 @@ function App() {
           <div className="print-rule" />
           <div className="print-meta"><span>Order {printOrder.number}</span><span>{formatTime(printOrder.createdAt)}</span></div>
           <div className="print-meta"><span>{printOrder.orderType}</span><span>{printOrder.table}</span></div>
+          {printOrder.orderType === 'Delivery' && (
+            <>
+              <div className="print-meta"><span>Customer</span><span>{printOrder.customerName}</span></div>
+              <div className="print-meta"><span>Phone</span><span>{printOrder.customerPhone}</span></div>
+              <div className="print-meta"><span>Address</span><span>{printOrder.deliveryAddress}</span></div>
+            </>
+          )}
           <div className="print-rule" />
           {printOrder.items.map((item) => (
-            <div className="print-line" key={item.menuItemId}>
-              <span>{item.quantity} × {item.name}</span>
-              <span>{formatCurrency(item.price * item.quantity)}</span>
+            <div className="print-order-item" key={item.lineId ?? item.menuItemId}>
+              <div className="print-line">
+                <span>{item.quantity} × {item.name}</span>
+                <span>{formatCurrency(item.price * item.quantity)}</span>
+              </div>
+              {item.platterContents?.filter((component) => component.quantity > 0).map((component) => (
+                <div className="print-component-line" key={component.id}>
+                  <span>  {component.quantity} × {component.name}</span>
+                  {getPlatterComponentSurcharge(component) > 0 && (
+                    <span>+{formatCurrency(getPlatterComponentSurcharge(component))}</span>
+                  )}
+                </div>
+              ))}
             </div>
           ))}
           <div className="print-rule" />
@@ -2300,12 +2513,27 @@ function KitchenDisplay({
                 <span>{order.status}</span>
               </div>
 
+              {order.orderType === 'Delivery' && (
+                <div className="kitchen-delivery-details">
+                  <strong>{order.customerName} · {order.customerPhone}</strong>
+                  <span>{order.deliveryAddress}</span>
+                </div>
+              )}
+
               <ul className="kitchen-items">
                 {order.items.map((item) => (
-                  <li key={`${order.id}-${item.menuItemId}`}>
-                    <span>{item.quantity}×</span>
-                    <strong>{item.name}</strong>
-                  </li>
+                  <Fragment key={`${order.id}-${item.lineId ?? item.menuItemId}`}>
+                    <li>
+                      <span>{item.quantity}×</span>
+                      <strong>{item.name}</strong>
+                    </li>
+                    {item.platterContents?.filter((component) => component.quantity > 0).map((component) => (
+                      <li className="kitchen-platter-component" key={`${item.lineId ?? item.menuItemId}-${component.id}`}>
+                        <span>{component.quantity}×</span>
+                        <strong>{component.name}</strong>
+                      </li>
+                    ))}
+                  </Fragment>
                 ))}
               </ul>
 
@@ -2911,6 +3139,200 @@ function MenuManagerPanel({
         </div>
       </div>
     </section>
+  )
+}
+
+function PlatterCustomizer({
+  item,
+  menu,
+  contents,
+  isEditing,
+  onSave,
+  onClose,
+}: {
+  item: MenuItem
+  menu: MenuItem[]
+  contents: PlatterComponentSelection[]
+  isEditing: boolean
+  onSave: (contents: PlatterComponentSelection[]) => void
+  onClose: () => void
+}) {
+  const [addonItemId, setAddonItemId] = useState('')
+  const [draftContents, setDraftContents] = useState(contents)
+  const availableItems = menu.filter((menuItem) =>
+    menuItem.available && menuItem.price > 0 && !menuItem.platterContents?.length && menuItem.category !== 'Platter',
+  )
+  const surcharge = getPlatterSurcharge(draftContents)
+
+  const updateComponent = (componentId: string, update: Partial<PlatterComponentSelection>) => {
+    setDraftContents((current) => current.map((component) =>
+      component.id === componentId ? { ...component, ...update } : component,
+    ))
+  }
+
+  const replaceComponent = (componentId: string, menuItemId: string) => {
+    const component = draftContents.find((entry) => entry.id === componentId)
+    if (menuItemId === '__manual__' && component) {
+      updateComponent(componentId, {
+        name: component.baseName ?? component.name,
+        menuItemId: component.baseMenuItemId,
+        unitPrice: component.baseUnitPrice,
+      })
+      return
+    }
+    const replacement = availableItems.find((menuItem) => menuItem.id === menuItemId)
+    if (!replacement) return
+    updateComponent(componentId, {
+      name: replacement.name,
+      menuItemId: replacement.id,
+      unitPrice: replacement.price,
+    })
+  }
+
+  const addExtra = () => {
+    const menuItem = availableItems.find((entry) => entry.id === addonItemId)
+    if (!menuItem) return
+    setDraftContents((current) => [...current, {
+      id: crypto.randomUUID(),
+      name: menuItem.name,
+      menuItemId: menuItem.id,
+      quantity: 1,
+      includedQuantity: 0,
+      baseUnitPrice: 0,
+      unitPrice: menuItem.price,
+    }])
+    setAddonItemId('')
+  }
+
+  return (
+    <div className="platter-dialog-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
+      <section
+        className="platter-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="platter-dialog-title"
+      >
+        <header className="platter-dialog-header">
+          <div>
+            <span>PLATTER CUSTOMIZATION</span>
+            <h2 id="platter-dialog-title">{item.name}</h2>
+            <p>Included items can be removed or swapped before sending to kitchen.</p>
+          </div>
+          <button type="button" className="mobile-cart-close" aria-label="Close platter customization" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </header>
+
+        <div className="platter-dialog-body">
+          {draftContents.map((component) => (
+            <div className={`platter-component-editor ${component.quantity === 0 ? 'removed' : ''}`} key={component.id}>
+              <div className="platter-component-name">
+                <strong>{component.name}</strong>
+                <small>
+                  {component.includedQuantity === null
+                    ? component.quantity === 0 ? 'Set included quantity or remove' : 'Included amount · cashier sets'
+                    : component.includedQuantity > 0
+                      ? `Included · ${component.includedQuantity}`
+                      : 'Extra item · charged'}
+                </small>
+              </div>
+              <select
+                aria-label={`Replace ${component.name}`}
+                value={component.menuItemId === component.baseMenuItemId
+                  ? '__manual__'
+                  : component.menuItemId ?? '__manual__'}
+                onChange={(event) => replaceComponent(component.id, event.target.value)}
+              >
+                {component.includedQuantity !== 0 && (
+                  <option value="__manual__">{component.baseName ?? component.name} (included)</option>
+                )}
+                {component.menuItemId && !availableItems.some((menuItem) => menuItem.id === component.menuItemId) && (
+                  <option value={component.menuItemId}>{component.name} (current)</option>
+                )}
+                {availableItems.map((menuItem) => (
+                  <option value={menuItem.id} key={menuItem.id}>
+                    {menuItem.name} · {formatCurrency(menuItem.price)}
+                  </option>
+                ))}
+              </select>
+              <label className="platter-quantity-field">
+                <span>Qty</span>
+                <div className="platter-quantity-control">
+                  <button
+                    type="button"
+                    disabled={component.quantity === 0}
+                    aria-label={`Remove one ${component.name}`}
+                    onClick={() => updateComponent(component.id, { quantity: component.quantity - 1 })}
+                  ><Minus size={12} /></button>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    aria-label={`${component.name} quantity`}
+                    value={component.quantity}
+                    onChange={(event) => updateComponent(component.id, {
+                      quantity: Math.max(0, Math.floor(Number(event.target.value) || 0)),
+                    })}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Add one ${component.name}`}
+                    onClick={() => updateComponent(component.id, { quantity: component.quantity + 1 })}
+                  ><Plus size={12} /></button>
+                </div>
+              </label>
+              <button
+                type="button"
+                className="chip danger"
+                disabled={component.quantity === 0}
+                onClick={() => updateComponent(component.id, { quantity: 0 })}
+              >Remove</button>
+              {getPlatterComponentSurcharge(component) > 0 && (
+                <small className="platter-component-charge">
+                  Extra {formatCurrency(getPlatterComponentSurcharge(component))}
+                </small>
+              )}
+            </div>
+          ))}
+
+          <div className="platter-add-extra">
+            <label>
+              <span>Add an extra menu item</span>
+              <select value={addonItemId} onChange={(event) => setAddonItemId(event.target.value)}>
+                <option value="">Choose an extra item</option>
+                {availableItems.map((menuItem) => (
+                  <option value={menuItem.id} key={menuItem.id}>
+                    {menuItem.name} · {formatCurrency(menuItem.price)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="secondary" disabled={!addonItemId} onClick={addExtra}>
+              <Plus size={14} /> Add extra
+            </button>
+          </div>
+          <p className="platter-pricing-note">
+            Swaps keep the platter price for equal/lower-priced items; higher-priced swaps add the difference. Added extras use their menu price.
+          </p>
+        </div>
+
+        <footer className="platter-dialog-footer">
+          <span>
+            <small>Platter total</small>
+            <strong>{formatCurrency(item.price + surcharge)}</strong>
+            {surcharge > 0 && <small>Includes {formatCurrency(surcharge)} customization</small>}
+          </span>
+          <div>
+            <button type="button" className="secondary" onClick={onClose}>Cancel</button>
+            <button type="button" className="primary-button" onClick={() => onSave(draftContents)}>
+              {isEditing ? 'Save changes' : 'Add to order'}
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>
   )
 }
 

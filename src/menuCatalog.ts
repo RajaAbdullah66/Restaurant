@@ -42,6 +42,10 @@ function unpricedItem(id: string, name: string, category: string): MenuItem {
   return { ...item(id, name, category, 0), available: false }
 }
 
+function platterItem(id: string, name: string, price: number, components: MenuItem['platterContents']): MenuItem {
+  return { ...item(id, name, 'Platter', price, '🍱'), platterContents: components }
+}
+
 export const menuCatalog: MenuItem[] = [
   item('breakfast-zaiqa-special-puri', 'Zaiqa Special Puri', 'Breakfast', 50, '🥞'),
   item('breakfast-halwa', 'Halwa', 'Breakfast', 100, '🍯'),
@@ -56,7 +60,15 @@ export const menuCatalog: MenuItem[] = [
   item('breakfast-chai', 'Chai', 'Breakfast', 70, '☕'),
   item('breakfast-special-chai', 'Special Chai', 'Breakfast', 100, '☕'),
   item('breakfast-tawa-paratha', 'Tawa Paratha', 'Breakfast', 80, '🫓'),
-  item('breakfast-zaiqa-nashta-platter', 'Zaiqa Nashta Platter', 'Breakfast', 250, '🍱'),
+  {
+    ...item('breakfast-zaiqa-nashta-platter', 'Zaiqa Nashta Platter', 'Breakfast', 250, '🍱'),
+    platterContents: [
+      { id: 'halwa', name: 'Halwa', menuItemId: 'breakfast-halwa', quantity: 1, cashierSetsQuantity: true },
+      { id: 'puri', name: 'Puri', menuItemId: 'breakfast-zaiqa-special-puri', quantity: 1, cashierSetsQuantity: true },
+      { id: 'channy', name: 'Channy', menuItemId: 'breakfast-lahori-channy', quantity: 1, cashierSetsQuantity: true },
+      { id: 'chai', name: 'Chai', menuItemId: 'breakfast-chai', quantity: 1, cashierSetsQuantity: true },
+    ],
+  },
 
   item('pakistani-mix-sabzi', 'Mix Sabzi', 'Pakistani Food', 200, '🥘'),
   sizedItem('pakistani-daal-mash', 'Daal Mash', 'Pakistani Food', 250, 150, 'Single'),
@@ -145,9 +157,54 @@ export const menuCatalog: MenuItem[] = [
   item('sides-raita', 'Raita', 'Sides', 50, '🥣'),
   item('sides-chatni', 'Chatni', 'Sides', 50, '🥣'),
 
-  item('platter-zaiqa-special-1', 'Zaiqa Special Platter #1', 'Platter', 1900, '🍱'),
-  item('platter-zaiqa-special-2', 'Zaiqa Special Platter #2', 'Platter', 2400, '🍱'),
-  item('platter-zaiqa-special-3', 'Zaiqa Special Platter #3', 'Platter', 3600, '🍱'),
-  item('platter-zaiqa-special-4', 'Zaiqa Special Platter #4', 'Platter', 4000, '🍱'),
-  item('platter-special-student', 'Special Student Platter', 'Platter', 1500, '🍱'),
+  platterItem('platter-zaiqa-special-1', 'Zaiqa Special Platter #1', 1900, [
+    { id: 'sada-pulao', name: 'Sada Pulao', menuItemId: 'pulao-sada', quantity: 1 },
+    { id: 'chicken-tikka-boti', name: 'Chicken Tikka Boti', menuItemId: 'bbq-chicken-tikka-boti', quantity: 1 },
+    { id: 'malai-boti', name: 'Malai Boti', menuItemId: 'bbq-chicken-malai-boti', quantity: 1 },
+    { id: 'green-boti', name: 'Green Boti', menuItemId: 'bbq-chicken-green-boti', quantity: 1 },
+    { id: 'chappal-kabab', name: 'Chappal Kabab', quantity: 1 },
+    { id: 'seekh-kabab', name: 'Seekh Kabab', menuItemId: 'bbq-beef-seekh-kabab', quantity: 1 },
+    { id: 'naan', name: 'Naan', menuItemId: 'tandoor-sada-naan', quantity: 2 },
+    { id: 'raita', name: 'Raita', menuItemId: 'sides-raita', quantity: 1 },
+  ]),
+  platterItem('platter-zaiqa-special-2', 'Zaiqa Special Platter #2', 2400, [
+    { id: 'full-savour', name: 'Full Savour', quantity: 1 },
+    { id: 'chicken-tikka-boti', name: 'Chicken Tikka Boti', menuItemId: 'bbq-chicken-tikka-boti', quantity: 1 },
+    { id: 'malai-boti', name: 'Malai Boti', menuItemId: 'bbq-chicken-malai-boti', quantity: 1 },
+    { id: 'green-boti', name: 'Green Boti', menuItemId: 'bbq-chicken-green-boti', quantity: 1 },
+    { id: 'chappal-kabab', name: 'Chappal Kabab', quantity: 1 },
+    { id: 'seekh-kabab', name: 'Seekh Kabab', menuItemId: 'bbq-beef-seekh-kabab', quantity: 1 },
+    { id: 'naan', name: 'Naan', menuItemId: 'tandoor-sada-naan', quantity: 2 },
+    { id: 'raita', name: 'Raita', menuItemId: 'sides-raita', quantity: 1 },
+  ]),
+  platterItem('platter-zaiqa-special-3', 'Zaiqa Special Platter #3', 3600, [
+    { id: 'sada-pulao', name: 'Sada Pulao', menuItemId: 'pulao-sada', quantity: 2 },
+    { id: 'chicken-tikka-boti', name: 'Chicken Tikka Boti', menuItemId: 'bbq-chicken-tikka-boti', quantity: 2 },
+    { id: 'malai-boti', name: 'Malai Boti', menuItemId: 'bbq-chicken-malai-boti', quantity: 2 },
+    { id: 'green-boti', name: 'Green Boti', menuItemId: 'bbq-chicken-green-boti', quantity: 2 },
+    { id: 'chappal-kabab', name: 'Chappal Kabab', quantity: 2 },
+    { id: 'seekh-kabab', name: 'Seekh Kabab', menuItemId: 'bbq-beef-seekh-kabab', quantity: 5 },
+    { id: 'naan', name: 'Naan', menuItemId: 'tandoor-sada-naan', quantity: 0, cashierSetsQuantity: true },
+    { id: 'raita', name: 'Raita', menuItemId: 'sides-raita', quantity: 1 },
+  ]),
+  platterItem('platter-zaiqa-special-4', 'Zaiqa Special Platter #4', 4000, [
+    { id: 'full-savour', name: 'Full Savour', quantity: 2 },
+    { id: 'chicken-tikka-boti', name: 'Chicken Tikka Boti', menuItemId: 'bbq-chicken-tikka-boti', quantity: 2 },
+    { id: 'malai-boti', name: 'Malai Boti', menuItemId: 'bbq-chicken-malai-boti', quantity: 2 },
+    { id: 'green-boti', name: 'Green Boti', menuItemId: 'bbq-chicken-green-boti', quantity: 2 },
+    { id: 'chappal-kabab', name: 'Chappal Kabab', quantity: 2 },
+    { id: 'seekh-kabab', name: 'Seekh Kabab', menuItemId: 'bbq-beef-seekh-kabab', quantity: 5 },
+    { id: 'naan', name: 'Naan', menuItemId: 'tandoor-sada-naan', quantity: 0, cashierSetsQuantity: true },
+    { id: 'raita', name: 'Raita', menuItemId: 'sides-raita', quantity: 1 },
+  ]),
+  platterItem('platter-special-student', 'Special Student Platter', 1500, [
+    { id: 'sada-pulao', name: 'Sada Pulao', menuItemId: 'pulao-sada', quantity: 1 },
+    { id: 'chicken-tikka-boti', name: 'Chicken Tikka Boti', menuItemId: 'bbq-chicken-tikka-boti', quantity: 1 },
+    { id: 'malai-boti', name: 'Malai Boti', menuItemId: 'bbq-chicken-malai-boti', quantity: 1 },
+    { id: 'green-boti', name: 'Green Boti', menuItemId: 'bbq-chicken-green-boti', quantity: 1 },
+    { id: 'chappal-kabab', name: 'Chappal Kabab', quantity: 1 },
+    { id: 'kabab', name: 'Kabab', menuItemId: 'bbq-beef-seekh-kabab', quantity: 1 },
+    { id: 'naan', name: 'Naan', menuItemId: 'tandoor-sada-naan', quantity: 2 },
+    { id: 'raita', name: 'Raita', menuItemId: 'sides-raita', quantity: 1 },
+  ]),
 ]

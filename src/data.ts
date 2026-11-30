@@ -22,6 +22,7 @@ export type MenuItem = {
   available: boolean
   recipe?: Record<string, number>
   variants?: MenuVariant[]
+  platterContents?: PlatterComponentDefinition[]
 }
 
 export type MenuVariant = {
@@ -32,10 +33,32 @@ export type MenuVariant = {
   recipeMultiplier: number
 }
 
+export type PlatterComponentDefinition = {
+  id: string
+  name: string
+  menuItemId?: string
+  quantity: number
+  cashierSetsQuantity?: boolean
+}
+
+export type PlatterComponentSelection = {
+  id: string
+  name: string
+  menuItemId?: string
+  baseName?: string
+  baseMenuItemId?: string
+  quantity: number
+  includedQuantity: number | null
+  baseUnitPrice: number
+  unitPrice: number
+}
+
 export type CartEntry = {
+  lineId?: string
   menuItemId: string
   quantity: number
   price?: number
+  platterContents?: PlatterComponentSelection[]
 }
 
 export type InventoryMovement = {
@@ -60,14 +83,20 @@ export type Order = {
   orderType: 'Dine-in' | 'Takeaway' | 'Delivery'
   table: string
   items: Array<{
+    lineId?: string
     menuItemId: string
     name: string
     emoji: string
     price: number
+    platterBasePrice?: number
     unitCost: number
     quantity: number
     recipe?: Record<string, number>
+    platterContents?: PlatterComponentSelection[]
   }>
+  customerName?: string
+  customerPhone?: string
+  deliveryAddress?: string
   subtotal: number
   discount: number
   tax?: number
@@ -148,6 +177,7 @@ export type RestaurantData = {
   discount: number
   taxRate: number
   activeOrderId: string | null
+  deliveryDetails: { name: string; phone: string; address: string }
   thankYouMessage: string
   expenses: Expense[]
   settings: RestaurantSettings
@@ -176,6 +206,7 @@ export const initialRestaurantData: RestaurantData = {
   discount: 0,
   taxRate: 0,
   activeOrderId: null,
+  deliveryDetails: { name: '', phone: '', address: '' },
   thankYouMessage: defaultRestaurantSettings.thankYouMessage,
   expenses: defaultExpenses,
   settings: defaultRestaurantSettings,

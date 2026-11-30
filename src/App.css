@@ -2140,6 +2140,316 @@ p {
   font-weight: 600;
 }
 
+.delivery-customer-fields {
+  display: grid;
+  gap: 9px;
+  margin: 12px 13px 0;
+  padding: 11px;
+  border: 1px solid #e6ece5;
+  border-radius: 10px;
+  background: #fbfcfa;
+}
+
+.delivery-customer-fields > strong {
+  color: #43594a;
+  font-size: 10px;
+}
+
+.delivery-customer-fields label {
+  display: grid;
+  gap: 5px;
+  color: #738177;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.delivery-customer-fields input,
+.delivery-customer-fields textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid #e1e8e0;
+  border-radius: 8px;
+  color: #354c3c;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+  resize: vertical;
+}
+
+.platter-dialog-backdrop {
+  position: fixed;
+  z-index: 80;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(25, 39, 30, 0.48);
+  backdrop-filter: blur(4px);
+}
+
+.platter-dialog {
+  display: grid;
+  width: min(680px, 100%);
+  max-height: min(88vh, 820px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  border: 1px solid #e7ece5;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(21, 44, 28, 0.28);
+}
+
+.platter-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 15px;
+  padding: 21px 23px 15px;
+  border-bottom: 1px solid #edf1ec;
+}
+
+.platter-dialog-header > div > span {
+  color: #819087;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.platter-dialog-header h2 {
+  margin: 6px 0 4px;
+  color: #304b39;
+  font-size: 20px;
+}
+
+.platter-dialog-header p {
+  margin: 0;
+  color: #87958a;
+  font-size: 11px;
+}
+
+.platter-dialog-body {
+  overflow-y: auto;
+  padding: 15px 22px;
+}
+
+.platter-component-editor {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(165px, 1.4fr) 72px auto;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 0;
+  border-bottom: 1px solid #eff2ee;
+}
+
+.platter-component-editor.removed {
+  opacity: 0.52;
+}
+
+.platter-component-name {
+  display: grid;
+  gap: 4px;
+}
+
+.platter-component-name strong {
+  color: #3d5244;
+  font-size: 11px;
+}
+
+.platter-component-name small,
+.platter-component-charge {
+  color: #8b988e;
+  font-size: 9px;
+}
+
+.platter-component-editor select,
+.platter-add-extra select,
+.platter-quantity-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 37px;
+  padding: 0 9px;
+  border: 1px solid #e0e8e0;
+  border-radius: 8px;
+  color: #405448;
+  background: #fff;
+  font: inherit;
+  font-size: 10px;
+}
+
+.platter-quantity-field {
+  display: grid;
+  gap: 3px;
+  color: #89968c;
+  font-size: 8px;
+}
+
+.platter-quantity-control {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.platter-quantity-control button {
+  display: grid;
+  width: 20px;
+  height: 32px;
+  flex: 0 0 20px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #e0e8e0;
+  border-radius: 6px;
+  color: #4a6651;
+  background: #f9fbf8;
+  cursor: pointer;
+}
+
+.platter-quantity-control button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.platter-quantity-control input {
+  width: 24px;
+  min-height: 32px;
+  padding: 0 2px;
+  text-align: center;
+}
+
+.platter-component-charge {
+  grid-column: 2 / -1;
+  margin-top: -6px;
+  color: #a16d36;
+  font-weight: 700;
+}
+
+.platter-add-extra {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px dashed #dce7dc;
+  border-radius: 10px;
+  background: #fafcf9;
+}
+
+.platter-add-extra label {
+  display: grid;
+  gap: 6px;
+  color: #637467;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.platter-add-extra button {
+  display: inline-flex;
+  min-height: 37px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  color: #42634a;
+  background: #edf5ed;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.platter-pricing-note {
+  margin: 12px 0 2px;
+  color: #849087;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.platter-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  padding: 14px 22px;
+  border-top: 1px solid #edf1ec;
+  background: #fbfcfa;
+}
+
+.platter-dialog-footer > span {
+  display: grid;
+  gap: 3px;
+}
+
+.platter-dialog-footer small {
+  color: #839087;
+  font-size: 9px;
+}
+
+.platter-dialog-footer strong {
+  color: #2f6042;
+  font-size: 18px;
+}
+
+.platter-dialog-footer > div {
+  display: flex;
+  gap: 8px;
+}
+
+.platter-dialog-footer .secondary {
+  min-height: 40px;
+  padding: 0 13px;
+  border: 1px solid #e1e8e0;
+  border-radius: 8px;
+  color: #65756a;
+  background: #fff;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.platter-order-contents {
+  display: block;
+  margin-top: 5px;
+  color: #7d8c80;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.platter-edit-button {
+  margin-top: 5px;
+  padding: 0;
+  border: 0;
+  color: #36704a;
+  background: transparent;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kitchen-platter-component strong {
+  padding-left: 12px;
+  color: #53665a;
+  font-weight: 500;
+}
+
+.kitchen-delivery-details {
+  display: grid;
+  gap: 3px;
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 9px;
+  color: #455e4b;
+  background: rgba(255, 255, 255, 0.58);
+  font-size: 11px;
+}
+
+.kitchen-delivery-details span {
+  color: #647568;
+  font-size: 10px;
+}
+
 .table-service-board {
   display: grid;
   gap: 14px;
@@ -3464,6 +3774,14 @@ p {
     flex: 1;
   }
 
+  .print-component-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 2px 0 2px 7px;
+    font-size: 8pt;
+  }
+
   .print-total {
     padding-top: 4px;
     border-top: 1px solid #555;
@@ -4394,6 +4712,79 @@ p {
   .order-type-switch button,
   .payment-options button {
     min-height: 44px;
+  }
+
+  .platter-dialog-backdrop {
+    align-items: end;
+    padding: 0;
+  }
+
+  .platter-dialog {
+    width: 100%;
+    max-height: min(91vh, 850px);
+    max-height: min(91dvh, 850px);
+    border-radius: 17px 17px 0 0;
+  }
+
+  .platter-dialog-header {
+    padding: 17px 15px 12px;
+  }
+
+  .platter-dialog-header h2 {
+    font-size: 17px;
+  }
+
+  .platter-dialog-body {
+    padding: 10px 14px;
+  }
+
+  .platter-component-editor {
+    grid-template-columns: minmax(0, 1fr) 68px auto;
+    gap: 7px;
+  }
+
+  .platter-component-editor select {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .platter-quantity-field {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .platter-component-editor > .chip {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .platter-component-charge {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+
+  .platter-add-extra {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .platter-add-extra button {
+    justify-content: center;
+  }
+
+  .platter-dialog-footer {
+    align-items: flex-end;
+    padding: 12px 14px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .platter-dialog-footer > div {
+    gap: 6px;
+  }
+
+  .platter-dialog-footer .primary-button,
+  .platter-dialog-footer .secondary {
+    min-height: 40px;
+    padding: 0 10px;
+    font-size: 10px;
   }
 
   input,

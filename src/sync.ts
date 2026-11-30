@@ -145,6 +145,7 @@ export function createSyncPayload(restaurantData: RestaurantData, inventory: Inv
       selectedTable: 'Table 1',
       discount: 0,
       activeOrderId: null,
+      deliveryDetails: { name: '', phone: '', address: '' },
     },
     inventory,
   }

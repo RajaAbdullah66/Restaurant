@@ -44,6 +44,8 @@ Never put a Supabase `service_role` or secret key in this app. The publishable/a
 ## Cashier and order workflow
 
 - Only owner and cashier accounts are enabled. Cashiers select a dine-in table before ordering, or choose takeaway/delivery without a table.
+- Selecting a platter opens its default contents. The cashier can remove items, swap them, set the unspecified naan quantity on platters #3/#4, or add extra menu items. Equal/lower-priced swaps keep the platter price; upgrades add the price difference and extras are charged at their menu price. Customized contents appear on kitchen tickets and receipts.
+- Delivery orders require the customer's name, phone number, and address. These details are saved with the order, shown on the kitchen display, and printed on the customer receipt.
 - Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order to the kitchen display. Sending an order does not print; only **Generate bill & print** prints a customer receipt.
 - **Generate bill & print** saves the final prices, discount, and optional tax percentage and locks them. After payment is received, the cashier selects Cash, Easypaisa, or Bank and presses **Mark paid**. Only paid orders are included in revenue and payment reports.
 - Recent and report order rows are clickable. Paid orders show an “Already paid” notice; only **Generate bill & print** prints a customer receipt. Unpaid orders open in the POS with a **Mark paid** action.
