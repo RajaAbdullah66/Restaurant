@@ -45,6 +45,7 @@ import {
 } from './data'
 import { clientDataResetKey, loadRestaurantData, prepareClientDataReset, saveRestaurantData } from './storage'
 import { getPlatterComponentSurcharge, getPlatterSurcharge } from './platterPricing'
+import { getClosingArchive } from './closingSummaries'
 import {
   getSyncFingerprint,
   createSyncPayload,
@@ -229,6 +230,7 @@ function App() {
   const [screen, setScreen] = useState<Screen>('dashboard')
   const [data, setData] = useState<RestaurantData>(initialRestaurantData)
   const [loginForm, setLoginForm] = useState({ username: '', password: '' })
+  const [loginError, setLoginError] = useState('')
   const [firstOwnerForm, setFirstOwnerForm] = useState({ displayName: '', username: '', password: '', confirmPassword: '' })
   const [loggedInUser, setLoggedInUser] = useState<Account | null>(null)
   const [accounts, setAccounts] = useState<Account[]>(loadAccounts)
@@ -604,17 +606,26 @@ function App() {
   }, [toast])
 
   useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [screen])
+
+  useEffect(() => {
     if (!printOrder || !printMode) return
     const timer = window.setTimeout(() => {
+      const paperClass = data.settings.printerSize === '58mm'
+        ? 'printing-receipt-58mm'
+        : 'printing-receipt-80mm'
       const cleanup = () => {
+        document.body.classList.remove(paperClass)
         setPrintOrder(null)
         setPrintMode(null)
       }
+      document.body.classList.add(paperClass)
       window.addEventListener('afterprint', cleanup, { once: true })
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.print()))
     }, 120)
     return () => window.clearTimeout(timer)
-  }, [printOrder, printMode])
+  }, [data.settings.printerSize, printOrder, printMode])
 
   useEffect(() => {
     if (screen !== 'reports' || !printClosingDate) return
@@ -670,6 +681,10 @@ function App() {
     return sum + getCartEntryUnitPrice(entry, item) * entry.quantity
   }, 0)
   const activeOrder = data.orders.find((order) => order.id === data.activeOrderId)
+  const unpaidOrders = useMemo(
+    () => data.orders.filter((order) => order.status !== 'paid' && order.status !== 'cancelled'),
+    [data.orders],
+  )
   const billFinalized = activeOrder?.status === 'billed'
   const discount = billFinalized ? activeOrder?.discount ?? 0 : Math.min(Math.max(0, data.discount), cartSubtotal)
   const displayedSubtotal = billFinalized ? activeOrder?.subtotal ?? cartSubtotal : cartSubtotal
@@ -994,6 +1009,35 @@ function App() {
     return true
   }
 
+  const deleteInventoryItem = (itemName: string) => {
+    const item = inventory.find((entry) => entry.name === itemName)
+    if (!item) return
+    const linkedRecipes = data.menu.filter((menuItem) =>
+      Object.prototype.hasOwnProperty.call(menuItem.recipe ?? {}, itemName),
+    )
+    const recipeNote = linkedRecipes.length
+      ? ` It will also be removed from ${linkedRecipes.length} menu recipe${linkedRecipes.length === 1 ? '' : 's'}.`
+      : ''
+    if (!window.confirm(
+      `Remove ${itemName} and its current stock (${formatQuantity(item.stock)} ${item.unit}) from inventory?${recipeNote} Existing orders will remain unchanged.`,
+    )) return
+
+    setInventory((currentInventory) => currentInventory.filter((entry) => entry.name !== itemName))
+    if (linkedRecipes.length) {
+      updateData((current) => ({
+        ...current,
+        menu: current.menu.map((menuItem) => {
+          if (!Object.prototype.hasOwnProperty.call(menuItem.recipe ?? {}, itemName)) return menuItem
+          const recipe = Object.fromEntries(
+            Object.entries(menuItem.recipe ?? {}).filter(([ingredient]) => ingredient !== itemName),
+          )
+          return { ...menuItem, recipe: Object.keys(recipe).length ? recipe : undefined }
+        }),
+      }))
+    }
+    notify('Inventory item removed', `${itemName} was removed from stock and linked recipes.`)
+  }
+
   const updateInventoryUnitCost = (itemName: string, unitCost: number) => {
     if (!Number.isFinite(unitCost) || unitCost < 0) {
       notify('Invalid unit cost', 'Enter a non-negative cost per inventory unit.')
@@ -1314,6 +1358,7 @@ function App() {
 
   const handleLogin = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    setLoginError('')
 
     if (!licenseStatus.valid) {
       notify('License required', 'Enter a valid machine key before signing in.')
@@ -1325,12 +1370,12 @@ function App() {
     )
 
     if (!account) {
-      notify('Invalid username', 'Check your username or ask the restaurant owner.')
+      setLoginError('Invalid username. Check the username and try again.')
       return
     }
 
     if (account.password !== loginForm.password) {
-      notify('Invalid password', 'The password you entered is incorrect. Please try again.')
+      setLoginError('Invalid password. The password you entered is incorrect.')
       return
     }
 
@@ -1473,10 +1518,12 @@ function App() {
             </div>
           </div>
 
-          <div className="license-tagline">
-            <span>Machine code</span>
-            <strong>{machineId}</strong>
-          </div>
+          {!licenseStatus.valid && (
+            <div className="license-tagline">
+              <span>Machine code</span>
+              <strong>{machineId}</strong>
+            </div>
+          )}
           <div className={`login-license-badge ${licenseStatus.valid ? 'good' : licenseStatus.warning ? 'warn' : 'bad'}`}>
             {licenseStatus.message}
           </div>
@@ -1486,6 +1533,7 @@ function App() {
             <h1>{accounts.length ? 'Sign in to continue' : 'Create the owner account'}</h1>
             <p>{accounts.length ? 'Enter your restaurant username and password.' : 'Set up the restaurant owner login. No sample account is provided.'}</p>
           </div>
+          {loginError && <p className="login-error" role="alert">{loginError}</p>}
 
           {!licenseStatus.valid && (
             <div className="license-gate">
@@ -1558,7 +1606,10 @@ function App() {
                 <input
                   required
                   value={loginForm.username}
-                  onChange={(event) => setLoginForm((current) => ({ ...current, username: event.target.value }))}
+                  onChange={(event) => {
+                    setLoginForm((current) => ({ ...current, username: event.target.value }))
+                    setLoginError('')
+                  }}
                   placeholder="Enter username"
                   autoComplete="username"
                 />
@@ -1569,7 +1620,10 @@ function App() {
                   required
                   type="password"
                   value={loginForm.password}
-                  onChange={(event) => setLoginForm((current) => ({ ...current, password: event.target.value }))}
+                  onChange={(event) => {
+                    setLoginForm((current) => ({ ...current, password: event.target.value }))
+                    setLoginError('')
+                  }}
                   placeholder="Enter password"
                   autoComplete="current-password"
                 />
@@ -1723,6 +1777,7 @@ function App() {
             onAdjustInventory={(itemName, amount, note) => adjustInventory(itemName, amount, note)}
             onAddInventoryItem={addInventoryItem}
             onUpdateUnitCost={updateInventoryUnitCost}
+            onDeleteInventoryItem={deleteInventoryItem}
           />
         ) : screen === 'kitchen' ? (
           <KitchenDisplay
@@ -1788,7 +1843,6 @@ function App() {
             settings={data.settings}
             accounts={accounts}
             tables={data.tables}
-            currentUsername={loggedInUser.username}
             canManageAccounts={loggedInUser.role === 'owner'}
             syncSettings={syncSettings}
             syncStatus={syncStatus}
@@ -1816,6 +1870,28 @@ function App() {
               </div>
               <div className="service-time"><Clock3 size={15} /> {now.toLocaleTimeString('en-PK', { hour: 'numeric', minute: '2-digit' })}</div>
             </div>
+
+            <section className="pos-unpaid-top" aria-label="Unpaid orders">
+              <div className="pos-unpaid-top-heading">
+                <h2>Unpaid orders</h2>
+                <span>{unpaidOrders.length}</span>
+              </div>
+              {unpaidOrders.length ? (
+                <div className="pos-unpaid-top-list">
+                  {unpaidOrders.map((order) => (
+                    <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
+                      <span>
+                        <strong>{order.number} · {order.orderType === 'Dine-in' ? order.table : order.orderType}</strong>
+                        <small>{order.orderType === 'Delivery'
+                          ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
+                          : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}</small>
+                      </span>
+                      <strong>{formatCurrency(order.total)}</strong>
+                    </button>
+                  ))}
+                </div>
+              ) : <p className="empty-box">No unpaid orders.</p>}
+            </section>
 
             <section className="table-service-board" aria-label="Table status and unpaid orders">
               <div className="table-service-heading">
@@ -2450,7 +2526,7 @@ function App() {
       )}
 
       {printOrder && (
-        <section className={`print-document ${printMode ?? ''}`} aria-label="Customer receipt">
+        <section className={`print-document receipt-${data.settings.printerSize} ${printMode ?? ''}`} aria-label="Customer receipt">
           <div className="print-brand">{data.settings.restaurantName.toUpperCase()}</div>
           <div className="print-subtitle">CUSTOMER RECEIPT</div>
           <div className="print-rule" />
@@ -2487,6 +2563,7 @@ function App() {
           <div className="print-total"><span>Total</span><strong>{formatCurrency(printOrder.total)}</strong></div>
           {printOrder.status === 'paid' && <div className="print-meta"><span>Paid by</span><span>{printOrder.paymentMethod === 'Account' || printOrder.paymentMethod === 'Card' ? 'Bank' : printOrder.paymentMethod}</span></div>}
           <p className="print-thanks">{data.thankYouMessage}</p>
+          {data.settings.phone && <div className="print-phone">Phone: {data.settings.phone}</div>}
         </section>
       )}
     </div>
@@ -2587,11 +2664,13 @@ function InventoryPanel({
   onAdjustInventory,
   onAddInventoryItem,
   onUpdateUnitCost,
+  onDeleteInventoryItem,
 }: {
   inventory: InventoryItem[]
   onAdjustInventory: (name: string, amount: number, note: string) => void
   onAddInventoryItem: (item: Omit<InventoryItem, 'history'>) => boolean
   onUpdateUnitCost: (name: string, unitCost: number) => boolean
+  onDeleteInventoryItem: (name: string) => void
 }) {
   const [quantities, setQuantities] = useState<Record<string, string>>({})
   const [unitCosts, setUnitCosts] = useState<Record<string, string>>({})
@@ -2694,7 +2773,12 @@ function InventoryPanel({
           <article key={item.name} className={`inventory-card ${item.stock <= item.alertThreshold ? 'low' : ''}`}>
             <div className="inventory-card-top">
               <span>{item.name}</span>
-              {item.stock <= item.alertThreshold && <strong>Low stock</strong>}
+              <span className="inventory-card-status">
+                {item.stock <= item.alertThreshold && <strong>Low stock</strong>}
+                <button type="button" className="chip danger" onClick={() => onDeleteInventoryItem(item.name)}>
+                  Remove
+                </button>
+              </span>
             </div>
             <div className="inventory-card-body">
               <h3>{formatQuantity(item.stock)} {item.unit}</h3>
@@ -2962,6 +3046,13 @@ function MenuManagerPanel({
     id: string
     variants: Array<{ id: string; name: string; price: string; unitCost: number; recipeMultiplier: number }>
   } | null>(null)
+  const [liveMenuCategory, setLiveMenuCategory] = useState('All categories')
+  const [liveMenuSearch, setLiveMenuSearch] = useState('')
+  const liveMenuCategories = [...new Set(menu.map((item) => item.category))].sort((first, second) => first.localeCompare(second))
+  const visibleLiveMenu = menu.filter((item) =>
+    (liveMenuCategory === 'All categories' || item.category === liveMenuCategory) &&
+    `${item.name} ${item.category}`.toLocaleLowerCase().includes(liveMenuSearch.toLocaleLowerCase().trim()),
+  )
 
   const addMenuItem = () => {
     const price = Number(form.price)
@@ -3059,8 +3150,37 @@ function MenuManagerPanel({
 
         <div className="panel list-panel menu-live-panel">
           <h2>Live menu</h2>
+          <label className="search-field menu-search menu-live-search">
+            <Search size={16} />
+            <input
+              value={liveMenuSearch}
+              onChange={(event) => setLiveMenuSearch(event.target.value)}
+              placeholder="Search dish or category..."
+              aria-label="Search live menu"
+            />
+            {liveMenuSearch && (
+              <button type="button" onClick={() => setLiveMenuSearch('')} aria-label="Clear live menu search">
+                <X size={14} />
+              </button>
+            )}
+          </label>
+          <div className="menu-live-categories" aria-label="Filter live menu by category">
+            <button
+              type="button"
+              className={liveMenuCategory === 'All categories' ? 'selected' : ''}
+              onClick={() => setLiveMenuCategory('All categories')}
+            >All categories</button>
+            {liveMenuCategories.map((categoryName) => (
+              <button
+                type="button"
+                key={categoryName}
+                className={liveMenuCategory === categoryName ? 'selected' : ''}
+                onClick={() => setLiveMenuCategory(categoryName)}
+              >{categoryName}</button>
+            ))}
+          </div>
           <div className="stack-list">
-            {menu.map((item) => (
+            {visibleLiveMenu.map((item) => (
               <div key={item.id} className="menu-list-entry">
                 <div className="stack-row">
                   <span className="stack-emoji">{item.emoji}</span>
@@ -3158,6 +3278,7 @@ function MenuManagerPanel({
                 </details>
               </div>
             ))}
+            {!visibleLiveMenu.length && <div className="empty-box">No menu items match this search.</div>}
           </div>
         </div>
       </div>
@@ -3473,6 +3594,7 @@ function ReportsPanel({
 }) {
   const [selectedDate, setSelectedDate] = useState(localDateKey(now))
   const [selectedClosing, setSelectedClosing] = useState<DailyClosing | null>(null)
+  const closingArchive = getClosingArchive(closings, now)
   const start = new Date(`${selectedDate}T00:00:00`)
   const periodEnd = new Date(start)
   periodEnd.setDate(periodEnd.getDate() + 1)
@@ -3498,12 +3620,7 @@ function ReportsPanel({
   })()
   const menuCount = menu.filter((item) => item.available).length
   const periodLabel = selectedDate === localDateKey(now) ? 'Today' : selectedDate
-  const closingsByDate = new Map<string, DailyClosing>()
-  closings
-    .slice()
-    .sort((first, second) => first.closedAt.localeCompare(second.closedAt))
-    .forEach((closing) => closingsByDate.set(closing.date, closing))
-  const periodClosings = [...closingsByDate.values()].sort((first, second) => second.closedAt.localeCompare(first.closedAt))
+  const periodClosings = closingArchive.recent
   const displayedClosing = selectedClosing?.date === selectedDate
     ? selectedClosing
     : periodClosings.find((closing) => closing.date === selectedDate)
@@ -3611,17 +3728,53 @@ function ReportsPanel({
         </div>
       </div>
       <div className="panel list-panel report-list">
-        <h2>Saved daily closings</h2>
+        <h2>Saved closings</h2>
+        <div className="saved-closing-layout">
+          <div className="saved-week-revenue">
+            <span>Last 7 days revenue</span>
+            <strong>{formatCurrency(closingArchive.recentWeekRevenue)}</strong>
+            <small>From saved daily closings</small>
+          </div>
+          <div className="stack-list">
+            <h3>Daily closings · last 7 days</h3>
+            {periodClosings.length ? periodClosings.map((closing) => (
+              <button type="button" className="stack-row saved-closing-row" key={closing.id} onClick={() => { setSelectedClosing(closing); setSelectedDate(closing.date) }}>
+                <div><strong>{closing.date} · Daily closing</strong><small>Closed by {closing.closedBy} · {formatTime(closing.closedAt)} · Cash {formatCurrency(closing.totalCash)} · Easypaisa {formatCurrency(closing.totalEasypaisa)} · Bank {formatCurrency(closing.totalBank)}</small></div>
+                <span className="closing-totals">
+                  <span>Revenue {formatCurrency(closing.totalSale)}</span>
+                  <span>Profit {formatCurrency(closing.profit)}</span>
+                </span>
+              </button>
+            )) : <div className="empty-box">No saved closings in the last 7 days.</div>}
+          </div>
+        </div>
+      </div>
+      <div className="panel list-panel report-list">
+        <h2>Weekly summaries · older than 7 days</h2>
         <div className="stack-list">
-          {periodClosings.length ? periodClosings.map((closing) => (
-            <button type="button" className="stack-row saved-closing-row" key={closing.id} onClick={() => { setSelectedClosing(closing); setSelectedDate(closing.date) }}>
-              <div><strong>{closing.date} · Daily closing</strong><small>Closed by {closing.closedBy} · {formatTime(closing.closedAt)} · Cash {formatCurrency(closing.totalCash)} · Easypaisa {formatCurrency(closing.totalEasypaisa)} · Bank {formatCurrency(closing.totalBank)}</small></div>
+          {closingArchive.weekly.length ? closingArchive.weekly.map((summary) => (
+            <div className="stack-row archived-closing-row" key={summary.id}>
+              <div><strong>{summary.label}</strong><small>{summary.closingCount} archived closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)} · Item cost {formatCurrency(summary.estimatedItemCost)}</small></div>
               <span className="closing-totals">
-                <span>Revenue {formatCurrency(closing.totalSale)}</span>
-                <span>Profit {formatCurrency(closing.profit)}</span>
+                <span>Revenue {formatCurrency(summary.totalSale)}</span>
+                <span>Profit {formatCurrency(summary.profit)}</span>
               </span>
-            </button>
-          )) : <div className="empty-box">No saved closings in this period.</div>}
+            </div>
+          )) : <div className="empty-box">Weekly summaries appear after a closing is more than 7 days old.</div>}
+        </div>
+      </div>
+      <div className="panel list-panel report-list">
+        <h2>Monthly summaries · closings older than 4 weeks</h2>
+        <div className="stack-list">
+          {closingArchive.monthly.length ? closingArchive.monthly.map((summary) => (
+            <div className="stack-row archived-closing-row" key={summary.id}>
+              <div><strong>{summary.label}</strong><small>{summary.closingCount} daily closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)} · Item cost {formatCurrency(summary.estimatedItemCost)}</small></div>
+              <span className="closing-totals">
+                <span>Revenue {formatCurrency(summary.totalSale)}</span>
+                <span>Profit {formatCurrency(summary.profit)}</span>
+              </span>
+            </div>
+          )) : <div className="empty-box">Monthly summaries appear when closings are more than 4 weeks old.</div>}
         </div>
       </div>
       {displayedClosing && (
@@ -3653,7 +3806,6 @@ function SettingsPanel({
   settings,
   accounts,
   tables,
-  currentUsername,
   canManageAccounts,
   syncSettings,
   syncStatus,
@@ -3674,7 +3826,6 @@ function SettingsPanel({
   settings: RestaurantSettings
   accounts: Account[]
   tables: string[]
-  currentUsername: string
   canManageAccounts: boolean
   syncSettings: SyncSettings
   syncStatus: 'idle' | 'syncing' | 'synced' | 'conflict' | 'error'
@@ -3709,6 +3860,7 @@ function SettingsPanel({
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' })
   const [passwordError, setPasswordError] = useState('')
   const [passwordSaved, setPasswordSaved] = useState(false)
+  const connectionSettingsRef = useRef<HTMLDetailsElement>(null)
   const syncConfigured = syncSettings.provider === 'local'
     ? Boolean(syncSettings.accessToken.trim())
     : Boolean(syncSettings.supabaseUrl.trim() && syncSettings.supabaseAnonKey.trim())
@@ -3778,7 +3930,7 @@ function SettingsPanel({
         <div>
           <div className="eyebrow"><span className="eyebrow-dot" /> SETTINGS</div>
           <h1>Restaurant details</h1>
-          <p>Customize the restaurant profile while keeping the required Devqueld AI footer fixed.</p>
+          <p>Manage restaurant details, staff accounts, sync, and printer preferences.</p>
         </div>
       </div>
 
@@ -3833,7 +3985,7 @@ function SettingsPanel({
             </span>
           </div>
           <p className={`sync-message ${syncStatus}`}>{syncStatusText}</p>
-          {canManageAccounts && <details className="sync-advanced">
+          {canManageAccounts && <details className="sync-advanced" ref={connectionSettingsRef}>
             <summary>Owner connection settings</summary>
             <div className="form-grid">
               <label>
@@ -3922,7 +4074,10 @@ function SettingsPanel({
                       setSupabaseAuthBusy(true)
                       setSupabaseAuthError('')
                       void onSupabaseSignIn(supabaseCredentials.email, supabaseCredentials.password)
-                        .then(() => setSupabaseCredentials((current) => ({ ...current, password: '' })))
+                        .then(() => {
+                          setSupabaseCredentials((current) => ({ ...current, password: '' }))
+                          if (connectionSettingsRef.current) connectionSettingsRef.current.open = false
+                        })
                         .catch((error: unknown) => setSupabaseAuthError(error instanceof Error ? error.message : 'Could not connect the cloud account.'))
                         .finally(() => setSupabaseAuthBusy(false))
                     }}
@@ -3971,6 +4126,11 @@ function SettingsPanel({
                 </button>
               </div>
             )}
+            <div className="settings-actions sync-advanced-actions">
+              <button type="button" className="secondary-button" onClick={() => {
+                if (connectionSettingsRef.current) connectionSettingsRef.current.open = false
+              }}>Done</button>
+            </div>
           </details>}
         </div>
 
@@ -4014,12 +4174,10 @@ function SettingsPanel({
             </button>
           </div>
           {settingsError && <p className="sync-message error" role="alert">{settingsError}</p>}
-          <div className="settings-note">Fixed branding remains: “Developed by Devqueld AI” on all app screens and login, and is never editable.</div>
         </div>
 
         <div className="panel form-panel settings-panel">
           <h2>Change my password</h2>
-          <p>Signed in as <strong>{currentUsername}</strong>. This changes only your account password.</p>
           <form className="form-grid" onSubmit={changeOwnPassword}>
             <label>
               <span>Current password</span>
