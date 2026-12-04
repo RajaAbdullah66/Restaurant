@@ -13,6 +13,7 @@ export type ClosingPeriodSummary = {
   profit: number
   orderCount: number
   bestSeller: { name: string; quantity: number } | null
+  dailyClosings: DailyClosing[]
 }
 
 export type ClosingArchive = {
@@ -34,6 +35,16 @@ function getWeekStart(date: Date) {
   const daysSinceMonday = (start.getDay() + 6) % 7
   start.setDate(start.getDate() - daysSinceMonday)
   return start
+}
+
+function getWeekId(date: Date) {
+  const weekStart = getWeekStart(date)
+  return `${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`
+}
+
+function isMonthArchived(date: Date, today: Date) {
+  const lastDayOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0)
+  return Math.floor((today.getTime() - lastDayOfMonth.getTime()) / dayMilliseconds) >= 28
 }
 
 function summarizePeriod(
@@ -65,6 +76,7 @@ function summarizePeriod(
     profit: closings.reduce((total, closing) => total + closing.profit, 0),
     orderCount: closings.reduce((total, closing) => total + (closing.orderCount ?? 0), 0),
     bestSeller: topSeller ? { name: topSeller[0], quantity: topSeller[1] } : null,
+    dailyClosings: closings.slice().sort((first, second) => first.date.localeCompare(second.date)),
   }
 }
 
@@ -77,19 +89,16 @@ export function getClosingArchive(closings: DailyClosing[], now = new Date()): C
     .forEach((closing) => latestClosingByDate.set(closing.date, closing))
 
   const recent: DailyClosing[] = []
-  const weeklyGroups = new Map<string, DailyClosing[]>()
+  const weeklyIds = new Set<string>()
   const monthlyGroups = new Map<string, DailyClosing[]>()
 
   for (const closing of latestClosingByDate.values()) {
     const date = parseLocalDate(closing.date)
     const ageInDays = Math.floor((today.getTime() - date.getTime()) / dayMilliseconds)
 
-    if (ageInDays < 7) {
-      recent.push(closing)
-      continue
-    }
+    if (ageInDays < 7) continue
 
-    if (ageInDays >= 28) {
+    if (isMonthArchived(date, today)) {
       const monthId = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
       const monthClosings = monthlyGroups.get(monthId) ?? []
       monthClosings.push(closing)
@@ -97,15 +106,11 @@ export function getClosingArchive(closings: DailyClosing[], now = new Date()): C
       continue
     }
 
-    const weekStart = getWeekStart(date)
-    const weekId = `${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`
-    const weekClosings = weeklyGroups.get(weekId) ?? []
-    weekClosings.push(closing)
-    weeklyGroups.set(weekId, weekClosings)
+    if (ageInDays >= 7) weeklyIds.add(getWeekId(date))
   }
 
-  const weekly = [...weeklyGroups.entries()]
-    .map(([id, entries]) => {
+  const weekly = [...weeklyIds]
+    .map((id) => {
       const weekStart = parseLocalDate(id)
       const weekEnd = new Date(weekStart)
       weekEnd.setDate(weekEnd.getDate() + 6)
@@ -113,6 +118,9 @@ export function getClosingArchive(closings: DailyClosing[], now = new Date()): C
         day: 'numeric',
         month: 'short',
       }).format(date)
+      const entries = [...latestClosingByDate.values()].filter((closing) => (
+        getWeekId(parseLocalDate(closing.date)) === id
+      ))
       return summarizePeriod(id, `Week · ${formatDate(weekStart)} – ${formatDate(weekEnd)}`, entries)
     })
     .sort((first, second) => second.id.localeCompare(first.id))
@@ -121,14 +129,25 @@ export function getClosingArchive(closings: DailyClosing[], now = new Date()): C
     .map(([id, entries]) => {
       const monthStart = parseLocalDate(`${id}-01`)
       const label = new Intl.DateTimeFormat('en-PK', { month: 'long', year: 'numeric' }).format(monthStart)
-      return summarizePeriod(id, label, entries)
+      const monthClosings = [...latestClosingByDate.values()].filter((closing) => closing.date.startsWith(id))
+      return summarizePeriod(id, label, monthClosings.length ? monthClosings : entries)
     })
     .sort((first, second) => second.id.localeCompare(first.id))
 
+  closings.forEach((closing) => {
+    const ageInDays = Math.floor((today.getTime() - parseLocalDate(closing.date).getTime()) / dayMilliseconds)
+    if (ageInDays < 7) recent.push(closing)
+  })
+
   return {
-    recent: recent.sort((first, second) => second.date.localeCompare(first.date)),
+    recent: recent.sort((first, second) =>
+      second.date.localeCompare(first.date) || second.closedAt.localeCompare(first.closedAt),
+    ),
     weekly,
     monthly,
-    recentWeekRevenue: recent.reduce((total, closing) => total + closing.totalSale, 0),
+    recentWeekRevenue: [...latestClosingByDate.values()].reduce((total, closing) => {
+      const ageInDays = Math.floor((today.getTime() - parseLocalDate(closing.date).getTime()) / dayMilliseconds)
+      return total + (ageInDays < 7 ? closing.totalSale : 0)
+    }, 0),
   }
 }

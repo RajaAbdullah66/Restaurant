@@ -152,8 +152,26 @@ export type DailyClosing = {
   cashierSubmittedAmount: number
   orderCount?: number
   bestSeller?: { name: string; quantity: number } | null
+  soldItems?: { name: string; quantity: number }[]
   estimatedItemCost: number
   profit: number
+}
+
+export type LedgerPayment = {
+  id: string
+  amount: number
+  date: string
+  note: string
+}
+
+export type CreditDebitEntry = {
+  id: string
+  type: 'credit' | 'debit'
+  personName: string
+  amount: number
+  date: string
+  note: string
+  payments: LedgerPayment[]
 }
 
 export type RestaurantSettings = {
@@ -180,6 +198,7 @@ export type RestaurantData = {
   deliveryDetails: { name: string; phone: string; address: string }
   thankYouMessage: string
   expenses: Expense[]
+  creditDebit: CreditDebitEntry[]
   settings: RestaurantSettings
 }
 
@@ -209,5 +228,6 @@ export const initialRestaurantData: RestaurantData = {
   deliveryDetails: { name: '', phone: '', address: '' },
   thankYouMessage: defaultRestaurantSettings.thankYouMessage,
   expenses: defaultExpenses,
+  creditDebit: [],
   settings: defaultRestaurantSettings,
 }

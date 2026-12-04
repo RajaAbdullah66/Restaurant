@@ -36,6 +36,8 @@ import {
   type Expense,
   type InventoryItem,
   type DailyClosing,
+  type CreditDebitEntry,
+  type LedgerPayment,
   type PlatterComponentSelection,
   type MenuCategory,
   type MenuItem,
@@ -45,7 +47,9 @@ import {
 } from './data'
 import { clientDataResetKey, loadRestaurantData, prepareClientDataReset, saveRestaurantData } from './storage'
 import { getPlatterComponentSurcharge, getPlatterSurcharge } from './platterPricing'
-import { getClosingArchive } from './closingSummaries'
+import { getClosingArchive, type ClosingPeriodSummary } from './closingSummaries'
+import { getCreditDebitSummary } from './creditDebit'
+import { calculateDiscountForCustomerTotal, calculateOrderTotal } from './orderPricing'
 import {
   getSyncFingerprint,
   createSyncPayload,
@@ -63,9 +67,9 @@ import {
 } from './sync'
 import './App.css'
 
-type Screen = 'dashboard' | 'pos' | 'kitchen' | 'inventory' | 'menu' | 'expenses' | 'reports' | 'closing' | 'settings'
+type Screen = 'dashboard' | 'pos' | 'kitchen' | 'inventory' | 'menu' | 'expenses' | 'accounts' | 'reports' | 'closing' | 'settings'
 type Role = 'owner' | 'cashier' | 'waiter' | 'kitchen'
-type PrintMode = 'receipt' | null
+type PrintMode = 'receipt' | 'kot' | null
 type Toast = { title: string; detail: string } | null
 
 type Account = {
@@ -112,6 +116,14 @@ function localDateKey(date: Date) {
 
 function formatCurrency(value: number) {
   return `Rs ${Math.round(value).toLocaleString('en-PK')}`
+}
+
+function getOrderTotalBeforeDiscount(order: Order) {
+  return calculateOrderTotal(order.subtotal, 0, order.taxRate ?? 0)
+}
+
+function getRestaurantPhoneNumbers(value: string) {
+  return [...new Set(value.split(/[,\n;|]/).map((phone) => phone.trim()).filter(Boolean))]
 }
 
 function getMenuFoodImage(item: Pick<MenuItem, 'name' | 'category'>) {
@@ -264,7 +276,7 @@ function App() {
   const [toast, setToast] = useState<Toast>(null)
   const [printMode, setPrintMode] = useState<PrintMode>(null)
   const [printOrder, setPrintOrder] = useState<Order | null>(null)
-  const [printClosingDate, setPrintClosingDate] = useState<string | null>(null)
+  const [pendingBillOrder, setPendingBillOrder] = useState<Order | null>(null)
   const [mobileCartOpen, setMobileCartOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(loadSyncSettings)
@@ -373,6 +385,7 @@ function App() {
       ...payload.restaurantData,
       tables: payload.restaurantData.tables ?? initialRestaurantData.tables,
       closings: payload.restaurantData.closings ?? [],
+      creditDebit: payload.restaurantData.creditDebit ?? [],
       orders: pruneCompletedOrdersOlderThanOneWeek((payload.restaurantData.orders ?? []).map((order) => ({
         ...order,
         shift: order.shift ?? payload.restaurantData.settings?.shift ?? 'Morning',
@@ -551,6 +564,7 @@ function App() {
     data.menu,
     data.orders,
     data.expenses,
+    data.creditDebit,
     data.closings,
     data.settings,
     data.thankYouMessage,
@@ -608,40 +622,6 @@ function App() {
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [screen])
-
-  useEffect(() => {
-    if (!printOrder || !printMode) return
-    const timer = window.setTimeout(() => {
-      const paperClass = data.settings.printerSize === '58mm'
-        ? 'printing-receipt-58mm'
-        : 'printing-receipt-80mm'
-      const cleanup = () => {
-        document.body.classList.remove(paperClass)
-        setPrintOrder(null)
-        setPrintMode(null)
-      }
-      document.body.classList.add(paperClass)
-      window.addEventListener('afterprint', cleanup, { once: true })
-      window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.print()))
-    }, 120)
-    return () => window.clearTimeout(timer)
-  }, [data.settings.printerSize, printOrder, printMode])
-
-  useEffect(() => {
-    if (screen !== 'reports' || !printClosingDate) return
-    const timer = window.setTimeout(() => {
-      const cleanup = () => {
-        document.body.classList.remove('printing-report')
-        document.body.classList.remove('printing-closing-report')
-      }
-      document.body.classList.add('printing-report')
-      document.body.classList.add('printing-closing-report')
-      window.addEventListener('afterprint', cleanup, { once: true })
-      window.print()
-      setPrintClosingDate(null)
-    }, 450)
-    return () => window.clearTimeout(timer)
-  }, [screen, printClosingDate])
 
   const todayKey = localDateKey(now)
   const todaysOrders = useMemo(
@@ -815,10 +795,23 @@ function App() {
       cart: current.cart
         .map((entry) =>
           (entry.lineId ?? entry.menuItemId) === itemId
-            ? { ...entry, quantity: entry.quantity + delta }
+            ? { ...entry, quantity: Math.max(0, Math.round((entry.quantity + delta) * 100) / 100) }
             : entry,
         )
         .filter((entry) => entry.quantity > 0),
+    }))
+  }
+
+  const setQuantity = (itemId: string, quantity: number) => {
+    if (billFinalized || !Number.isFinite(quantity) || quantity <= 0) return
+    const roundedQuantity = Math.round(quantity * 100) / 100
+    updateData((current) => ({
+      ...current,
+      cart: current.cart.map((entry) =>
+        (entry.lineId ?? entry.menuItemId) === itemId
+          ? { ...entry, quantity: roundedQuantity }
+          : entry,
+      ),
     }))
   }
 
@@ -1051,6 +1044,58 @@ function App() {
     return true
   }
 
+  const addCreditDebitEntry = (entry: CreditDebitEntry) => {
+    if (!entry.personName.trim() || !Number.isFinite(entry.amount) || entry.amount <= 0) {
+      notify('Entry details required', 'Enter a name and an amount greater than zero.')
+      return false
+    }
+    updateData((current) => ({ ...current, creditDebit: [entry, ...current.creditDebit] }))
+    notify(entry.type === 'credit' ? 'Credit recorded' : 'Debit recorded', `${entry.personName} · ${formatCurrency(entry.amount)}`)
+    return true
+  }
+
+  const updateCreditDebitEntry = (entry: CreditDebitEntry) => {
+    const paidAmount = entry.payments.reduce((total, payment) => total + payment.amount, 0)
+    if (!entry.personName.trim() || !Number.isFinite(entry.amount) || entry.amount < paidAmount) {
+      notify('Invalid entry', 'The amount must be at least as much as the payments already recorded.')
+      return false
+    }
+    updateData((current) => ({
+      ...current,
+      creditDebit: current.creditDebit.map((savedEntry) => savedEntry.id === entry.id ? entry : savedEntry),
+    }))
+    notify('Entry updated', `${entry.personName} · ${formatCurrency(entry.amount)}`)
+    return true
+  }
+
+  const deleteCreditDebitEntry = (entryId: string) => {
+    const entry = data.creditDebit.find((item) => item.id === entryId)
+    if (!entry || !window.confirm(`Delete the ${entry.type} entry for ${entry.personName}? Payment history will also be removed.`)) return
+    updateData((current) => ({
+      ...current,
+      creditDebit: current.creditDebit.filter((item) => item.id !== entryId),
+    }))
+    notify('Entry deleted', `${entry.personName}'s ledger entry was removed.`)
+  }
+
+  const addCreditDebitPayment = (entryId: string, payment: LedgerPayment) => {
+    const entry = data.creditDebit.find((item) => item.id === entryId)
+    if (!entry) return false
+    const paidAmount = entry.payments.reduce((total, item) => total + item.amount, 0)
+    if (!Number.isFinite(payment.amount) || payment.amount <= 0 || paidAmount + payment.amount > entry.amount) {
+      notify('Invalid payment amount', `Enter an amount up to the outstanding ${formatCurrency(Math.max(0, entry.amount - paidAmount))}.`)
+      return false
+    }
+    updateData((current) => ({
+      ...current,
+      creditDebit: current.creditDebit.map((item) => item.id === entryId
+        ? { ...item, payments: [...item.payments, payment] }
+        : item),
+    }))
+    notify(entry.type === 'credit' ? 'Customer payment recorded' : 'Supplier payment recorded', `${entry.personName} · ${formatCurrency(payment.amount)}`)
+    return true
+  }
+
   const getOrderConsumption = (order: Order | undefined, inventoryName: string) => {
     if (!order || order.status === 'cancelled') return 0
     return order.items.reduce((sum, orderItem) => {
@@ -1114,13 +1159,64 @@ function App() {
     return true
   }
 
-  const printOrderDocument = (order: Order) => {
-    if (order.status !== 'billed') {
-      notify('Bill not generated', 'A customer receipt can only be printed after generating the bill.')
-      return
+  const applyOwnerBillDiscount = (orderId: string, discount: number) => {
+    if (loggedInUser?.role !== 'owner') {
+      notify('Owner access required', 'Only the Owner account can adjust an unpaid bill.')
+      return false
     }
+    const order = data.orders.find((savedOrder) => savedOrder.id === orderId)
+    if (!order || order.status !== 'billed') {
+      notify('Bill unavailable', 'Only a generated unpaid bill can be adjusted.')
+      return false
+    }
+    const safeDiscount = Math.round(Math.min(order.subtotal, Math.max(0, discount)) * 100) / 100
+    const taxRate = order.taxRate ?? 0
+    const tax = Math.round((order.subtotal - safeDiscount) * taxRate / 100)
+    const updatedOrder: Order = {
+      ...order,
+      discount: safeDiscount,
+      tax,
+      total: order.subtotal - safeDiscount + tax,
+      updatedAt: new Date().toISOString(),
+    }
+    updateData((current) => ({
+      ...current,
+      orders: current.orders.map((savedOrder) => savedOrder.id === orderId ? updatedOrder : savedOrder),
+    }))
+    notify('Bill adjusted', `${order.number} · discount ${formatCurrency(safeDiscount)} · new total ${formatCurrency(updatedOrder.total)}. It will sync when a connection is available.`)
+    return true
+  }
+
+  const printKitchenTicket = (order: Order) => {
     setPrintOrder(order)
-    setPrintMode('receipt')
+    setPrintMode('kot')
+  }
+
+  const confirmPrintDocument = () => {
+    if (!printOrder || !printMode) return
+    if (pendingBillOrder && !saveOrder(pendingBillOrder, false)) return
+    if (pendingBillOrder) {
+      notify('Bill generated', `${pendingBillOrder.number} · ${formatCurrency(pendingBillOrder.total)}. Rates are now locked.`)
+      setPendingBillOrder(null)
+    }
+    const paperClass = data.settings.printerSize === '58mm'
+      ? 'printing-receipt-58mm'
+      : 'printing-receipt-80mm'
+    const cleanup = () => {
+      document.body.classList.remove(paperClass)
+      setPrintOrder(null)
+      setPrintMode(null)
+      setPendingBillOrder(null)
+    }
+    document.body.classList.add(paperClass)
+    window.addEventListener('afterprint', cleanup, { once: true })
+    window.print()
+  }
+
+  const cancelPrintPreview = () => {
+    setPrintOrder(null)
+    setPrintMode(null)
+    setPendingBillOrder(null)
   }
 
   const sendOrderToKitchen = () => {
@@ -1129,6 +1225,7 @@ function App() {
     if (!order) return
     if (!saveOrder(order, false)) return
     notify('Order sent to kitchen', `${order.number} · ${order.table}. It is available on the kitchen display.`)
+    printKitchenTicket(order)
   }
 
   const createWaiterOrder = () => {
@@ -1136,6 +1233,7 @@ function App() {
     if (!order) return
     if (!saveOrder(order, true)) return
     notify('Order sent to kitchen', `${order.number} · ${order.table}. Cashier can now open and bill it.`)
+    printKitchenTicket(order)
     setMobileCartOpen(false)
   }
 
@@ -1143,10 +1241,9 @@ function App() {
     if (billFinalized) return
     const order = makeOrder('billed')
     if (!order) return
-    if (!window.confirm(`Generate and lock the bill for ${formatCurrency(order.total)}? You can mark it paid after receiving payment.`)) return
-    if (!saveOrder(order, false)) return
-    notify('Bill generated', `${order.number} · ${formatCurrency(order.total)}. Rates are now locked.`)
-    printOrderDocument(order)
+    setPrintOrder(order)
+    setPrintMode('receipt')
+    setPendingBillOrder(order)
   }
 
   const markOrderPaid = () => {
@@ -1172,6 +1269,30 @@ function App() {
       selectedTable: '',
       deliveryDetails: { name: '', phone: '', address: '' },
     }))
+  }
+
+  const startOrderAtTable = (table: string) => {
+    if (data.cart.length) {
+      if (!window.confirm(`Save the current order as a separate kitchen ticket, then start another order at ${table}?`)) return
+      const currentOrder = makeOrder('pending')
+      if (!currentOrder || !saveOrder(currentOrder, true)) return
+      notify('Order sent to kitchen', `${currentOrder.number} · ${currentOrder.table}.`)
+      printKitchenTicket(currentOrder)
+    }
+
+    updateData((current) => ({
+      ...current,
+      orderType: 'Dine-in',
+      selectedTable: table,
+      activeOrderId: null,
+      cart: [],
+      discount: 0,
+      taxRate: 0,
+      deliveryDetails: { name: '', phone: '', address: '' },
+    }))
+    setScreen('pos')
+    setMobileCartOpen(true)
+    notify('New party order', `A separate order can now be entered for ${table}.`)
   }
 
   const cancelActiveOrder = () => {
@@ -1340,8 +1461,8 @@ function App() {
   const [loginLicenseKey, setLoginLicenseKey] = useState(licenseState.keyValue)
 
   const allowedScreens: Record<Role, Screen[]> = {
-    owner: ['dashboard', 'inventory', 'menu', 'reports', 'settings'],
-    cashier: ['pos', 'inventory', 'menu', 'expenses', 'reports', 'closing', 'settings'],
+    owner: ['dashboard', 'inventory', 'menu', 'accounts', 'reports', 'closing', 'settings'],
+    cashier: ['pos', 'inventory', 'menu', 'expenses', 'accounts', 'reports', 'closing', 'settings'],
     waiter: [],
     kitchen: [],
   }
@@ -1653,11 +1774,12 @@ function App() {
     { key: 'inventory', label: 'Inventory', icon: ShoppingBag, allowed: allowedScreens[loggedInUser.role].includes('inventory') },
     { key: 'menu', label: 'Menu', icon: UtensilsCrossed, allowed: allowedScreens[loggedInUser.role].includes('menu') },
     { key: 'expenses', label: 'Expenses', icon: CircleDollarSign, allowed: allowedScreens[loggedInUser.role].includes('expenses') },
+    { key: 'accounts', label: 'Credit / Debit', icon: Wallet, allowed: allowedScreens[loggedInUser.role].includes('accounts') },
     { key: 'reports', label: 'Reports', icon: BarChart3, allowed: allowedScreens[loggedInUser.role].includes('reports') },
     { key: 'closing', label: 'Closing', icon: CircleDollarSign, allowed: allowedScreens[loggedInUser.role].includes('closing') },
     { key: 'settings', label: 'Settings', icon: Monitor, allowed: allowedScreens[loggedInUser.role].includes('settings') },
   ]
-  const mobileNavOrder = ['dashboard', 'pos', 'reports', 'inventory', 'menu', 'expenses', 'closing', 'settings']
+  const mobileNavOrder = ['dashboard', 'pos', 'reports', 'inventory', 'menu', 'expenses', 'accounts', 'closing', 'settings']
   const mobileNavItems = navButtons
     .filter((item) => item.allowed)
     .sort((first, second) => mobileNavOrder.indexOf(first.key) - mobileNavOrder.indexOf(second.key))
@@ -1770,6 +1892,8 @@ function App() {
               }
             }}
             canCreateOrders={canViewScreen('pos')}
+            isOwner={loggedInUser.role === 'owner'}
+            onApplyOwnerDiscount={applyOwnerBillDiscount}
           />
         ) : screen === 'inventory' ? (
           <InventoryPanel
@@ -1807,12 +1931,22 @@ function App() {
               expenses: current.expenses.filter((item) => item.id !== expenseId),
             }))}
           />
+        ) : screen === 'accounts' ? (
+          <CreditDebitPanel
+            entries={data.creditDebit}
+            today={localDateKey(now)}
+            onAdd={addCreditDebitEntry}
+            onUpdate={updateCreditDebitEntry}
+            onDelete={deleteCreditDebitEntry}
+            onAddPayment={addCreditDebitPayment}
+          />
         ) : screen === 'reports' ? (
           <ReportsPanel
             orders={data.orders}
             expenses={data.expenses}
             menu={data.menu}
             closings={data.closings}
+            creditDebit={data.creditDebit}
             now={now}
             onOpenOrder={(order) => {
               if (order.status === 'paid') {
@@ -1829,12 +1963,12 @@ function App() {
             orders={data.orders}
             expenses={data.expenses}
             closings={data.closings}
+            creditDebit={data.creditDebit}
             closedBy={loggedInUser.displayName}
             now={now}
             onClose={(closing) => {
               updateData((current) => ({ ...current, closings: [closing, ...current.closings] }))
               notify('Shift closed', 'Closing report saved in Reports.')
-              setPrintClosingDate(closing.date)
               setScreen('reports')
             }}
           />
@@ -1884,7 +2018,8 @@ function App() {
                         <strong>{order.number} · {order.orderType === 'Dine-in' ? order.table : order.orderType}</strong>
                         <small>{order.orderType === 'Delivery'
                           ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
-                          : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}</small>
+                          : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}
+                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Owner discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
                       </span>
                       <strong>{formatCurrency(order.total)}</strong>
                     </button>
@@ -1952,40 +2087,51 @@ function App() {
               <div className="table-service-grid">
                 {data.tables.map((table, index) => {
                   const order = activeTableOrders.get(table)
+                  const tableOrderCount = data.orders.filter((entry) =>
+                    entry.orderType === 'Dine-in' &&
+                    entry.table === table &&
+                    !['paid', 'cancelled'].includes(entry.status),
+                  ).length
                   const isSelected = data.orderType === 'Dine-in' && data.selectedTable === table
                   const tableStatus = order?.status ?? 'free'
                   const itemCount = order?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0
                   return (
-                    <button
-                      key={table}
-                      type="button"
-                      className={`service-table-card ${tableStatus === 'free' ? 'free' : `occupied status-${tableStatus}`} ${isSelected ? 'selected' : ''}`}
-                      onClick={() => selectTable(table)}
-                      aria-label={order
-                        ? `${table}, reserved, ${order.status}, unpaid bill ${formatCurrency(order.total)}. Open order`
-                        : `${table}, free. Start new order`}
-                    >
-                      <span className="service-table-top">
-                        <span className="service-table-number">{String(index + 1).padStart(2, '0')}</span>
-                        <span className={`service-table-state ${order ? 'occupied' : 'free'}`}>
-                          <i /> {order ? 'Reserved' : 'Free'}
+                    <div className="service-table-group" key={table}>
+                      <button
+                        type="button"
+                        className={`service-table-card ${tableStatus === 'free' ? 'free' : `occupied status-${tableStatus}`} ${isSelected ? 'selected' : ''}`}
+                        onClick={() => selectTable(table)}
+                        aria-label={order
+                          ? `${table}, ${tableOrderCount} active orders, latest ${order.number}, ${order.status}. Open latest order`
+                          : `${table}, free. Start new order`}
+                      >
+                        <span className="service-table-top">
+                          <span className="service-table-number">{String(index + 1).padStart(2, '0')}</span>
+                          <span className={`service-table-state ${order ? 'occupied' : 'free'}`}>
+                            <i /> {order ? `${tableOrderCount} active` : 'Free'}
+                          </span>
                         </span>
-                      </span>
-                      <strong>{table}</strong>
-                      {order ? (
-                        <>
-                          <span className="service-table-order">{order.number} · {order.status}</span>
-                          <span className="service-table-total">{formatCurrency(order.total)}</span>
-                          <small>{itemCount} items · unpaid</small>
-                        </>
-                      ) : (
-                        <>
-                          <span className="service-table-order">Ready for guests</span>
-                          <span className="service-table-total">—</span>
-                          <small>Tap to take an order</small>
-                        </>
+                        <strong>{table}</strong>
+                        {order ? (
+                          <>
+                            <span className="service-table-order">Latest · {order.number} · {order.status}</span>
+                            <span className="service-table-total">{formatCurrency(order.total)}</span>
+                            <small>{itemCount} items · unpaid</small>
+                          </>
+                        ) : (
+                          <>
+                            <span className="service-table-order">Ready for guests</span>
+                            <span className="service-table-total">—</span>
+                            <small>Tap to take an order</small>
+                          </>
+                        )}
+                      </button>
+                      {tableOrderCount > 0 && (
+                        <button className="table-new-party-button" type="button" onClick={() => startOrderAtTable(table)}>
+                          <Plus size={13} /> New party order
+                        </button>
                       )}
-                    </button>
+                    </div>
                   )
                 })}
               </div>
@@ -2002,9 +2148,13 @@ function App() {
                         <strong>{order.number}</strong>
                         <small>{order.orderType === 'Delivery'
                           ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
-                          : `${order.items.length} dishes · ${order.status}`}</small>
+                          : `${order.items.length} dishes · ${order.status}`}
+                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Owner discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
                       </span>
-                      <strong>{formatCurrency(order.total)}</strong>
+                      <span className="unpaid-order-amount">
+                        <strong>{formatCurrency(order.total)}</strong>
+                        {order.discount > 0 && <small>Bill {formatCurrency(getOrderTotalBeforeDiscount(order))} − {formatCurrency(order.discount)}</small>}
+                      </span>
                     </button>
                   )) : <p className="empty-box">No unpaid {unpaidOrderType.toLowerCase()} orders.</p>}
                 </div>
@@ -2131,15 +2281,28 @@ function App() {
                     <div className="pos-table-list">
                       {data.tables.map((table) => {
                         const tableOrder = activeTableOrders.get(table)
-                        return <button
-                          key={table}
-                          className={`${data.selectedTable === table && !data.activeOrderId ? 'selected' : ''} ${tableOrder ? 'occupied' : ''}`}
-                          type="button"
-                          onClick={() => selectTable(table)}
-                        >
-                          <span>{table}</span>
-                          <small>{tableOrder ? `${tableOrder.number} · ${tableOrder.status}` : 'Free'}</small>
-                        </button>
+                        const tableOrderCount = data.orders.filter((entry) =>
+                          entry.orderType === 'Dine-in' &&
+                          entry.table === table &&
+                          !['paid', 'cancelled'].includes(entry.status),
+                        ).length
+                        return (
+                          <div className="pos-table-option" key={table}>
+                            <button
+                              className={`${data.selectedTable === table && !data.activeOrderId ? 'selected' : ''} ${tableOrder ? 'occupied' : ''}`}
+                              type="button"
+                              onClick={() => selectTable(table)}
+                            >
+                              <span>{table}</span>
+                              <small>{tableOrder ? `${tableOrderCount} active · latest ${tableOrder.number}` : 'Free'}</small>
+                            </button>
+                            {tableOrderCount > 0 && (
+                              <button className="pos-table-new-order" type="button" onClick={() => startOrderAtTable(table)}>
+                                <Plus size={12} /> New order
+                              </button>
+                            )}
+                          </div>
+                        )
                       })}
                     </div>
                   </section>
@@ -2295,15 +2458,14 @@ function App() {
                               </>
                             )}
                           </div>
-                          <div className="quantity-control">
-                              <button type="button" disabled={billFinalized} onClick={() => changeQuantity(entry.lineId ?? item.id, -1)} aria-label={`Remove one ${item.name}`}>
-                              <Minus size={13} />
-                            </button>
-                            <span>{entry.quantity}</span>
-                              <button type="button" disabled={billFinalized} onClick={() => changeQuantity(entry.lineId ?? item.id, 1)} aria-label={`Add one ${item.name}`}>
-                              <Plus size={13} />
-                            </button>
-                          </div>
+                          <OrderQuantityControl
+                            key={`${data.activeOrderId ?? 'new'}-${entry.lineId ?? item.id}`}
+                            quantity={entry.quantity}
+                            disabled={billFinalized}
+                            itemName={item.name}
+                            onStep={(delta) => changeQuantity(entry.lineId ?? item.id, delta)}
+                            onChange={(quantity) => setQuantity(entry.lineId ?? item.id, quantity)}
+                          />
                             <strong className="order-line-total">{formatCurrency(((billFinalized
                               ? activeOrder?.items.find((savedItem) => (savedItem.lineId ?? savedItem.menuItemId) === (entry.lineId ?? entry.menuItemId))?.price
                               : undefined) ?? getCartEntryUnitPrice(entry, item)) * entry.quantity)}</strong>
@@ -2314,29 +2476,13 @@ function App() {
                 </div>
 
                 <div className="order-calculation">
-                  {loggedInUser.role !== 'waiter' && (
-                  <label className="discount-field">
-                    <span>Discount</span>
-                    <span className="discount-input-wrap">
-                      <span>Rs</span>
-                      <input
-                        type="number"
-                        min="0"
-                        max={displayedSubtotal}
-                        value={data.discount || ''}
-                        placeholder="0"
-                        disabled={billFinalized}
-                        aria-label="Discount amount in rupees"
-                        onChange={(event) => {
-                          const amount = Number(event.target.value)
-                          updateData((current) => ({ ...current, discount: Number.isFinite(amount) ? Math.max(0, amount) : 0 }))
-                        }}
-                      />
-                    </span>
-                  </label>
-                  )}
                   <div className="total-row"><span>Subtotal</span><strong>{formatCurrency(displayedSubtotal)}</strong></div>
-                  {discount > 0 && <div className="total-row discount-row"><span>Discount</span><strong>− {formatCurrency(discount)}</strong></div>}
+                  {discount > 0 && (
+                    <div className="total-row discount-row">
+                      <span>Owner discount{activeOrder?.subtotal ? ` · ${(discount / activeOrder.subtotal * 100).toFixed(2)}%` : ''}</span>
+                      <strong>− {formatCurrency(discount)}</strong>
+                    </div>
+                  )}
                   {loggedInUser.role !== 'waiter' && (
                     <label className="discount-field">
                       <span>Tax (%)</span>
@@ -2389,25 +2535,25 @@ function App() {
                 <div className="order-actions">
                   {loggedInUser.role === 'waiter' ? (
                     <button className="kot-button" type="button" onClick={createWaiterOrder} disabled={cartCount === 0}>
-                      <ChefHat size={16} /> Create &amp; send to kitchen
+                      <ChefHat size={16} /> Create KOT &amp; send to kitchen
                     </button>
                   ) : <button
                     className="kot-button"
                     type="button"
                     onClick={sendOrderToKitchen}
-                    disabled={cartCount === 0 || billFinalized}
+                    disabled={cartCount === 0 || billFinalized || activeOrder?.status === 'billed'}
                   >
-                    <ChefHat size={16} /> Send order to kitchen
+                    <ChefHat size={16} /> Send KOT to kitchen
                   </button>}
                   {loggedInUser.role === 'cashier' && !billFinalized && <button className="bill-button" type="button" onClick={generateBill} disabled={cartCount === 0 || !data.activeOrderId} title={!data.activeOrderId ? 'Send the order to the kitchen first' : 'Generate and print the bill'}>
-                    <span>{data.activeOrderId ? 'Generate bill & print' : 'Send order first'}</span><span>{formatCurrency(cartTotal)} <ArrowUpRight size={15} /></span>
+                    <span>{data.activeOrderId ? 'Generate bill' : 'Send order first'}</span><span>{formatCurrency(cartTotal)} <ArrowUpRight size={15} /></span>
                   </button>}
                   {loggedInUser.role === 'cashier' && data.activeOrderId && (
                     <button className="bill-button" type="button" onClick={markOrderPaid}>
                       <span>Mark paid · {paymentMethod}</span><span>{formatCurrency(cartTotal)} <Check size={15} /></span>
                     </button>
                   )}
-                  {loggedInUser.role === 'cashier' && data.activeOrderId && (
+                  {loggedInUser.role === 'cashier' && data.activeOrderId && activeOrder?.status !== 'billed' && (
                     <button className="new-order-button cancel-order-button" type="button" onClick={cancelActiveOrder}>Cancel this order</button>
                   )}
                   {(data.cart.length > 0 || data.activeOrderId) && (
@@ -2525,47 +2671,158 @@ function App() {
         />
       )}
 
-      {printOrder && (
-        <section className={`print-document receipt-${data.settings.printerSize} ${printMode ?? ''}`} aria-label="Customer receipt">
-          <div className="print-brand">{data.settings.restaurantName.toUpperCase()}</div>
-          <div className="print-subtitle">CUSTOMER RECEIPT</div>
-          <div className="print-rule" />
-          <div className="print-meta"><span>Order {printOrder.number}</span><span>{formatTime(printOrder.createdAt)}</span></div>
-          <div className="print-meta"><span>{printOrder.orderType}</span><span>{printOrder.table}</span></div>
-          {printOrder.orderType === 'Delivery' && (
-            <>
-              <div className="print-meta"><span>Customer</span><span>{printOrder.customerName}</span></div>
-              <div className="print-meta"><span>Phone</span><span>{printOrder.customerPhone}</span></div>
-              <div className="print-meta"><span>Address</span><span>{printOrder.deliveryAddress}</span></div>
-            </>
-          )}
-          <div className="print-rule" />
-          {printOrder.items.map((item) => (
-            <div className="print-order-item" key={item.lineId ?? item.menuItemId}>
-              <div className="print-line">
-                <span>{item.quantity} × {item.name}</span>
-                <span>{formatCurrency(item.price * item.quantity)}</span>
+      {printOrder && printMode && (
+        <div className="print-preview-backdrop">
+          <section className="print-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="print-preview-title">
+            <header className="print-preview-header">
+              <div>
+                <span>PRINT CONFIRMATION</span>
+                <h2 id="print-preview-title">{printMode === 'kot' ? 'Kitchen order ticket' : 'Customer bill'}</h2>
+                <p>{pendingBillOrder
+                  ? 'Review the complete bill before locking it. Cancel leaves the order unchanged.'
+                  : 'Review the complete document. The next screen lets you print, save as PDF, or cancel.'}</p>
               </div>
-              {item.platterContents?.filter((component) => component.quantity > 0).map((component) => (
-                <div className="print-component-line" key={component.id}>
-                  <span>  {component.quantity} × {component.name}</span>
-                  {getPlatterComponentSurcharge(component) > 0 && (
-                    <span>+{formatCurrency(getPlatterComponentSurcharge(component))}</span>
-                  )}
-                </div>
-              ))}
+              <button type="button" className="mobile-cart-close" onClick={cancelPrintPreview} aria-label="Close print preview">
+                <X size={18} />
+              </button>
+            </header>
+            <div className="print-preview-scroll">
+              <div className="print-preview-sheet">
+                <ReceiptDocument
+                  order={printOrder}
+                  mode={printMode}
+                  settings={data.settings}
+                  thankYouMessage={data.thankYouMessage}
+                />
+              </div>
+            </div>
+            <footer className="print-preview-actions">
+              <button type="button" className="secondary-button" onClick={cancelPrintPreview}>Cancel</button>
+              <button type="button" className="primary-button" onClick={confirmPrintDocument}>
+                <Printer size={15} /> {pendingBillOrder ? 'Confirm bill & Print / Save PDF' : 'Print / Save PDF'}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReceiptDocument({
+  order,
+  mode,
+  settings,
+  thankYouMessage,
+}: {
+  order: Order
+  mode: Exclude<PrintMode, null>
+  settings: RestaurantSettings
+  thankYouMessage: string
+}) {
+  const isKitchenTicket = mode === 'kot'
+  const phoneNumbers = getRestaurantPhoneNumbers(settings.phone)
+  return (
+    <section className={`print-document receipt-${settings.printerSize} ${mode}`} aria-label={isKitchenTicket ? 'Kitchen order ticket' : 'Customer receipt'}>
+      <div className="print-brand">{settings.restaurantName.toUpperCase()}</div>
+      <div className="print-subtitle">{isKitchenTicket ? 'KITCHEN ORDER TICKET' : 'CUSTOMER RECEIPT'}</div>
+      <div className="print-rule" />
+      <div className="print-meta"><span>Order {order.number}</span><span>{formatTime(order.createdAt)}</span></div>
+      <div className="print-meta"><span>{order.orderType}</span><span>{order.table}</span></div>
+      {order.orderType === 'Delivery' && (
+        <>
+          {order.customerName && <div className="print-meta"><span>Customer</span><span>{order.customerName}</span></div>}
+          {order.customerPhone && <div className="print-meta"><span>Phone</span><span>{order.customerPhone}</span></div>}
+          {order.deliveryAddress && <div className="print-meta"><span>Address</span><span>{order.deliveryAddress}</span></div>}
+        </>
+      )}
+      <div className="print-rule" />
+      {order.items.map((item) => (
+        <div className="print-order-item" key={item.lineId ?? item.menuItemId}>
+          <div className="print-line">
+            <span>{item.quantity} × {item.name}</span>
+            {!isKitchenTicket && <span>{formatCurrency(item.price * item.quantity)}</span>}
+          </div>
+          {item.platterContents?.filter((component) => component.quantity > 0).map((component) => (
+            <div className="print-component-line" key={component.id}>
+              <span>{component.quantity} × {component.name}</span>
+              {!isKitchenTicket && getPlatterComponentSurcharge(component) > 0 && (
+                <span>+{formatCurrency(getPlatterComponentSurcharge(component))}</span>
+              )}
             </div>
           ))}
+        </div>
+      ))}
+      {!isKitchenTicket && (
+        <>
           <div className="print-rule" />
-          <div className="print-meta"><span>Subtotal</span><span>{formatCurrency(printOrder.subtotal)}</span></div>
-          {printOrder.discount > 0 && <div className="print-meta"><span>Discount</span><span>− {formatCurrency(printOrder.discount)}</span></div>}
-          {(printOrder.tax ?? 0) > 0 && <div className="print-meta"><span>Tax{printOrder.taxRate ? ` · ${printOrder.taxRate}%` : ''}</span><span>{formatCurrency(printOrder.tax ?? 0)}</span></div>}
-          <div className="print-total"><span>Total</span><strong>{formatCurrency(printOrder.total)}</strong></div>
-          {printOrder.status === 'paid' && <div className="print-meta"><span>Paid by</span><span>{printOrder.paymentMethod === 'Account' || printOrder.paymentMethod === 'Card' ? 'Bank' : printOrder.paymentMethod}</span></div>}
-          <p className="print-thanks">{data.thankYouMessage}</p>
-          {data.settings.phone && <div className="print-phone">Phone: {data.settings.phone}</div>}
-        </section>
+          {(order.tax ?? 0) > 0 && <div className="print-meta"><span>Tax{order.taxRate ? ` · ${order.taxRate}%` : ''}</span><span>{formatCurrency(order.tax ?? 0)}</span></div>}
+          <div className="print-total"><span>Total</span><strong>{formatCurrency(order.total)}</strong></div>
+          {order.status === 'paid' && <div className="print-meta"><span>Paid by</span><span>{order.paymentMethod === 'Account' || order.paymentMethod === 'Card' ? 'Bank' : order.paymentMethod}</span></div>}
+          <p className="print-thanks">{thankYouMessage}</p>
+          {phoneNumbers.length > 0 && <div className="print-phone">Phone: {phoneNumbers.join(' · ')}</div>}
+        </>
       )}
+    </section>
+  )
+}
+
+function OrderQuantityControl({
+  quantity,
+  disabled,
+  itemName,
+  onStep,
+  onChange,
+}: {
+  quantity: number
+  disabled: boolean
+  itemName: string
+  onStep: (delta: number) => void
+  onChange: (quantity: number) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  return (
+    <div className="quantity-control">
+      <button type="button" disabled={disabled} onClick={() => {
+        const nextQuantity = Math.max(0, Math.round((quantity - 0.25) * 100) / 100)
+        if (inputRef.current) inputRef.current.value = String(nextQuantity)
+        onStep(-0.25)
+      }} aria-label={`Reduce ${itemName} by a quarter`}>
+        <Minus size={13} />
+      </button>
+      <input
+        ref={inputRef}
+        className="quantity-input"
+        type="number"
+        min="0.25"
+        step="0.25"
+        defaultValue={String(quantity)}
+        disabled={disabled}
+        aria-label={`Quantity for ${itemName}`}
+        onChange={(event) => {
+          const value = event.currentTarget.value
+          const quantityValue = Number(value)
+          if (value.trim() && Number.isFinite(quantityValue) && quantityValue > 0) onChange(quantityValue)
+        }}
+        onBlur={(event) => {
+          const quantityValue = Number(event.currentTarget.value)
+          if (!Number.isFinite(quantityValue) || quantityValue <= 0) {
+            event.currentTarget.value = String(quantity)
+            return
+          }
+          const rounded = Math.round(quantityValue * 100) / 100
+          event.currentTarget.value = String(rounded)
+          onChange(rounded)
+        }}
+      />
+      <button type="button" disabled={disabled} onClick={() => {
+        const nextQuantity = Math.round((quantity + 0.25) * 100) / 100
+        if (inputRef.current) inputRef.current.value = String(nextQuantity)
+        onStep(0.25)
+      }} aria-label={`Increase ${itemName} by a quarter`}>
+        <Plus size={13} />
+      </button>
     </div>
   )
 }
@@ -3132,7 +3389,7 @@ function MenuManagerPanel({
             </label>
           </div>
           <details className="recipe-editor">
-            <summary>Inventory recipe (amount used per full serving)</summary>
+            <summary>Optional inventory recipe (amount used per full serving)</summary>
             <MenuRecipeEditor
               recipe={Object.fromEntries(
                 Object.entries(recipe).filter(([, amount]) => Number(amount) > 0).map(([name, amount]) => [name, Number(amount)]),
@@ -3577,11 +3834,227 @@ function ExpensePanel({
   )
 }
 
+function CreditDebitPanel({
+  entries,
+  today,
+  onAdd,
+  onUpdate,
+  onDelete,
+  onAddPayment,
+}: {
+  entries: CreditDebitEntry[]
+  today: string
+  onAdd: (entry: CreditDebitEntry) => boolean
+  onUpdate: (entry: CreditDebitEntry) => boolean
+  onDelete: (entryId: string) => void
+  onAddPayment: (entryId: string, payment: LedgerPayment) => boolean
+}) {
+  const [form, setForm] = useState({
+    type: 'credit' as CreditDebitEntry['type'],
+    personName: '',
+    amount: '',
+    date: today,
+    note: '',
+  })
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [paymentEntryId, setPaymentEntryId] = useState<string | null>(null)
+  const [paymentAmount, setPaymentAmount] = useState('')
+  const [paymentNote, setPaymentNote] = useState('')
+  const summary = getCreditDebitSummary(entries, today)
+  const sortedEntries = entries.slice().sort((first, second) => second.date.localeCompare(first.date))
+  const groupedEntries = (type: CreditDebitEntry['type']) => {
+    const people = new Map<string, CreditDebitEntry[]>()
+    sortedEntries.filter((entry) => entry.type === type).forEach((entry) => {
+      const personEntries = people.get(entry.personName) ?? []
+      personEntries.push(entry)
+      people.set(entry.personName, personEntries)
+    })
+    return [...people.entries()].sort(([first], [second]) => first.localeCompare(second))
+  }
+
+  const saveEntry = () => {
+    const amount = Number(form.amount)
+    if (!form.personName.trim() || !Number.isFinite(amount) || amount <= 0 || !form.date) return
+    const existing = entries.find((entry) => entry.id === editingId)
+    const entry: CreditDebitEntry = {
+      id: existing?.id ?? crypto.randomUUID(),
+      type: form.type,
+      personName: form.personName.trim(),
+      amount: Number(amount.toFixed(2)),
+      date: new Date(`${form.date}T12:00:00`).toISOString(),
+      note: form.note.trim(),
+      payments: existing?.payments ?? [],
+    }
+    const saved = existing ? onUpdate(entry) : onAdd(entry)
+    if (!saved) return
+    setEditingId(null)
+    setForm({ type: 'credit', personName: '', amount: '', date: today, note: '' })
+  }
+
+  const editEntry = (entry: CreditDebitEntry) => {
+    setEditingId(entry.id)
+    setForm({
+      type: entry.type,
+      personName: entry.personName,
+      amount: String(entry.amount),
+      date: localDateKey(new Date(entry.date)),
+      note: entry.note,
+    })
+  }
+
+  const addPayment = (entry: CreditDebitEntry) => {
+    const amount = Number(paymentAmount)
+    if (!Number.isFinite(amount) || amount <= 0) return
+    if (!onAddPayment(entry.id, {
+      id: crypto.randomUUID(),
+      amount: Number(amount.toFixed(2)),
+      date: new Date().toISOString(),
+      note: paymentNote.trim(),
+    })) return
+    setPaymentEntryId(null)
+    setPaymentAmount('')
+    setPaymentNote('')
+  }
+
+  return (
+    <section className="screen-content">
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow"><span className="eyebrow-dot" /> CUSTOMER & SUPPLIER LEDGER</div>
+          <h1>Credit / Debit</h1>
+          <p>Track customer credit, amounts the restaurant owes, and partial or full settlements.</p>
+        </div>
+      </div>
+
+      <div className="report-grid ledger-summary-grid">
+        <div className="report-card"><span>Customers owe restaurant</span><strong>{formatCurrency(summary.creditOutstanding)}</strong></div>
+        <div className="report-card"><span>Restaurant owes others</span><strong>{formatCurrency(summary.debitOutstanding)}</strong></div>
+        <div className="report-card"><span>Credit added today</span><strong>{formatCurrency(summary.creditAddedToday)}</strong></div>
+        <div className="report-card"><span>Debit added today</span><strong>{formatCurrency(summary.debitAddedToday)}</strong></div>
+      </div>
+
+      <div className="module-layout ledger-layout">
+        <div className="panel form-panel">
+          <h2>{editingId ? 'Edit ledger entry' : 'Add credit or debit'}</h2>
+          <div className="form-grid">
+            <label>
+              <span>Entry type</span>
+              <select value={form.type} onChange={(event) => setForm((current) => ({ ...current, type: event.target.value as CreditDebitEntry['type'] }))}>
+                <option value="credit">Credit · customer owes restaurant</option>
+                <option value="debit">Debit · restaurant owes other</option>
+              </select>
+            </label>
+            <label>
+              <span>Customer / supplier name</span>
+              <input value={form.personName} onChange={(event) => setForm((current) => ({ ...current, personName: event.target.value }))} placeholder="Enter person's name" />
+            </label>
+            <label>
+              <span>Amount (Rs)</span>
+              <input type="number" min="1" step="0.01" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))} placeholder="0" />
+            </label>
+            <label>
+              <span>Date</span>
+              <input type="date" value={form.date} onChange={(event) => setForm((current) => ({ ...current, date: event.target.value }))} />
+            </label>
+            <label className="full-span">
+              <span>Note (optional)</span>
+              <input value={form.note} onChange={(event) => setForm((current) => ({ ...current, note: event.target.value }))} placeholder="Order, supplier purchase, or other detail" />
+            </label>
+          </div>
+          <div className="settings-actions">
+            <button type="button" className="primary-button" disabled={!form.personName.trim() || Number(form.amount) <= 0} onClick={saveEntry}>
+              {editingId ? 'Save changes' : 'Add entry'}
+            </button>
+            {editingId && <button type="button" className="secondary-button" onClick={() => {
+              setEditingId(null)
+              setForm({ type: 'credit', personName: '', amount: '', date: today, note: '' })
+            }}>Cancel edit</button>}
+          </div>
+          <p className="ledger-help">Credit means a customer must pay the restaurant. Debit means the restaurant must pay the named person. Payments reduce the outstanding balance.</p>
+        </div>
+
+        <div className="panel list-panel">
+          <h2>Ledger entries</h2>
+          <div className="stack-list ledger-entry-list">
+            {sortedEntries.length ? (['credit', 'debit'] as const).map((type) => {
+              const people = groupedEntries(type)
+              if (!people.length) return null
+              return (
+                <section className={`ledger-category-group ${type}`} key={type}>
+                  <h3>{type === 'credit' ? 'Credit · customers who owe the restaurant' : 'Debit · people the restaurant owes'}</h3>
+                  {people.map(([personName, personEntries]) => (
+                    <div className="ledger-person-group" key={`${type}-${personName}`}>
+                      <h4>{personName}</h4>
+                      {personEntries.map((entry) => {
+                        const paid = entry.payments.reduce((total, payment) => total + payment.amount, 0)
+                        const balance = Math.max(0, entry.amount - paid)
+                        const paymentEditorOpen = paymentEntryId === entry.id
+                        return (
+                          <article className={`ledger-entry ${entry.type}`} key={entry.id}>
+                            <div className="ledger-entry-heading">
+                              <span className={`ledger-kind ${entry.type}`}>{entry.type === 'credit' ? 'Credit · to receive' : 'Debit · to pay'}</span>
+                              <span className="ledger-entry-date">{new Date(entry.date).toLocaleDateString('en-PK')}</span>
+                            </div>
+                            <p>{entry.note || 'No note added'}</p>
+                            <div className="ledger-entry-totals">
+                              <span>Amount <strong>{formatCurrency(entry.amount)}</strong></span>
+                              <span>Paid <strong>{formatCurrency(paid)}</strong></span>
+                              <span>Balance <strong>{formatCurrency(balance)}</strong></span>
+                            </div>
+                            {entry.payments.length > 0 && (
+                              <details className="ledger-payment-history">
+                                <summary>Payment history · {entry.payments.length}</summary>
+                                {entry.payments.map((payment) => (
+                                  <div className="ledger-payment-row" key={payment.id}>
+                                    <span>{new Date(payment.date).toLocaleDateString('en-PK')} · {payment.note || 'Payment'}</span>
+                                    <strong>{formatCurrency(payment.amount)}</strong>
+                                  </div>
+                                ))}
+                              </details>
+                            )}
+                            {paymentEditorOpen && balance > 0 && (
+                              <div className="ledger-payment-form">
+                                <label>
+                                  <span>Payment amount · max {formatCurrency(balance)}</span>
+                                  <input type="number" min="1" max={balance} step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} />
+                                </label>
+                                <label>
+                                  <span>Note (optional)</span>
+                                  <input value={paymentNote} onChange={(event) => setPaymentNote(event.target.value)} placeholder="Cash received / sent" />
+                                </label>
+                                <button className="primary-button" type="button" disabled={Number(paymentAmount) <= 0 || Number(paymentAmount) > balance} onClick={() => addPayment(entry)}>Record payment</button>
+                              </div>
+                            )}
+                            <div className="ledger-entry-actions">
+                              {balance > 0 && <button type="button" className="secondary-button" onClick={() => {
+                                setPaymentEntryId(paymentEditorOpen ? null : entry.id)
+                                setPaymentAmount('')
+                                setPaymentNote('')
+                              }}>{paymentEditorOpen ? 'Close payment' : entry.type === 'credit' ? 'Record received' : 'Record paid'}</button>}
+                              <button type="button" className="secondary-button" onClick={() => editEntry(entry)}>Edit</button>
+                              <button type="button" className="chip danger" onClick={() => onDelete(entry.id)}>Delete</button>
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  ))}
+                </section>
+              )
+            }) : <div className="empty-box">No credit or debit entries yet.</div>}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
 function ReportsPanel({
   orders,
   expenses,
   menu,
   closings,
+  creditDebit,
   now,
   onOpenOrder,
 }: {
@@ -3589,12 +4062,21 @@ function ReportsPanel({
   expenses: Expense[]
   menu: MenuItem[]
   closings: DailyClosing[]
+  creditDebit: CreditDebitEntry[]
   now: Date
   onOpenOrder: (order: Order) => void
 }) {
   const [selectedDate, setSelectedDate] = useState(localDateKey(now))
   const [selectedClosing, setSelectedClosing] = useState<DailyClosing | null>(null)
+  const [selectedArchiveReport, setSelectedArchiveReport] = useState<ClosingPeriodSummary | null>(null)
+  const [printPreview, setPrintPreview] = useState<{
+    title: string
+    subtitle: string
+    rows: { label: string; value: string }[]
+    items?: { name: string; quantity: number }[]
+  } | null>(null)
   const closingArchive = getClosingArchive(closings, now)
+  const ledgerSummary = getCreditDebitSummary(creditDebit, selectedDate)
   const start = new Date(`${selectedDate}T00:00:00`)
   const periodEnd = new Date(start)
   periodEnd.setDate(periodEnd.getDate() + 1)
@@ -3621,9 +4103,18 @@ function ReportsPanel({
   const menuCount = menu.filter((item) => item.available).length
   const periodLabel = selectedDate === localDateKey(now) ? 'Today' : selectedDate
   const periodClosings = closingArchive.recent
-  const displayedClosing = selectedClosing?.date === selectedDate
-    ? selectedClosing
-    : periodClosings.find((closing) => closing.date === selectedDate)
+  const displayedClosing = selectedClosing?.date === selectedDate ? selectedClosing : null
+  const getSoldItemBreakdown = (closing: DailyClosing) => {
+    if (closing.soldItems?.length) return closing.soldItems
+    const counts = new Map<string, number>()
+    orders
+      .filter((order) => order.status === 'paid' && localDateKey(new Date(order.paidAt ?? order.createdAt)) === closing.date)
+      .forEach((order) => order.items.forEach((item) => {
+        counts.set(item.name, (counts.get(item.name) ?? 0) + item.quantity)
+      }))
+    return [...counts.entries()].map(([name, quantity]) => ({ name, quantity }))
+      .sort((first, second) => second.quantity - first.quantity)
+  }
   const closingOrderCount = displayedClosing?.orderCount ?? orders.filter((order) =>
     order.status !== 'cancelled' && localDateKey(new Date(order.createdAt)) === selectedDate,
   ).length
@@ -3638,22 +4129,59 @@ function ReportsPanel({
   })
   const maxPeriodSales = Math.max(1, ...salesBars.map((bar) => bar.sales))
   const printReport = () => {
+    setPrintPreview({
+      title: `${periodLabel} report`,
+      subtitle: `Summary for ${selectedDate}`,
+      rows: [
+        { label: 'Total sales', value: formatCurrency(totalSales) },
+        { label: 'Paid orders', value: String(paidOrders.length) },
+        { label: 'Cash', value: formatCurrency(totalCash) },
+        { label: 'Easypaisa', value: formatCurrency(totalEasypaisa) },
+        { label: 'Bank', value: formatCurrency(totalBank) },
+        { label: 'Expenses', value: formatCurrency(totalExpense) },
+        { label: 'Estimated item cost', value: formatCurrency(itemCost) },
+        { label: 'Profit / loss', value: formatCurrency(totalSales - totalExpense - itemCost) },
+        { label: 'Best seller', value: bestSeller },
+        { label: 'Credit added', value: formatCurrency(ledgerSummary.creditAddedToday) },
+        { label: 'Debit added', value: formatCurrency(ledgerSummary.debitAddedToday) },
+      ],
+    })
+  }
+
+  const printClosingSummary = () => {
+    if (!displayedClosing) return
+    setPrintPreview({
+      title: `Daily closing · ${displayedClosing.date}`,
+      subtitle: `Closed by ${displayedClosing.closedBy} at ${formatTime(displayedClosing.closedAt)}`,
+      rows: [
+        { label: 'Orders', value: String(closingOrderCount) },
+        { label: 'Total sales', value: formatCurrency(displayedClosing.totalSale) },
+        { label: 'Cash', value: formatCurrency(displayedClosing.totalCash) },
+        { label: 'Cash submitted', value: formatCurrency(displayedClosing.cashierSubmittedAmount) },
+        { label: 'Easypaisa', value: formatCurrency(displayedClosing.totalEasypaisa) },
+        { label: 'Bank', value: formatCurrency(displayedClosing.totalBank) },
+        { label: 'Expenses', value: formatCurrency(displayedClosing.totalExpense) },
+        { label: 'Estimated item cost', value: formatCurrency(displayedClosing.estimatedItemCost) },
+        { label: 'Cash in hand', value: formatCurrency(displayedClosing.cashInHand) },
+        { label: 'Profit / loss', value: formatCurrency(displayedClosing.profit) },
+      ],
+      items: getSoldItemBreakdown(displayedClosing),
+    })
+  }
+
+  const confirmPrintSummary = () => {
     const cleanup = () => {
-      document.body.classList.remove('printing-report')
-      document.body.classList.remove('printing-closing-report')
+      document.body.classList.remove('printing-report-summary')
+      setPrintPreview(null)
     }
-    document.body.classList.add('printing-report')
+    document.body.classList.add('printing-report-summary')
     window.addEventListener('afterprint', cleanup, { once: true })
     window.print()
   }
 
-  const printClosingSummary = () => {
-    const cleanup = () => {
-      document.body.classList.remove('printing-report')
-      document.body.classList.remove('printing-closing-report')
-    }
-    document.body.classList.add('printing-report')
-    document.body.classList.add('printing-closing-report')
+  const printArchiveReport = () => {
+    const cleanup = () => document.body.classList.remove('printing-archive-report')
+    document.body.classList.add('printing-archive-report')
     window.addEventListener('afterprint', cleanup, { once: true })
     window.print()
   }
@@ -3680,6 +4208,8 @@ function ReportsPanel({
         <div className="report-card"><span>Cash</span><strong>{formatCurrency(totalCash)}</strong></div>
         <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(totalEasypaisa)}</strong></div>
         <div className="report-card"><span>Bank</span><strong>{formatCurrency(totalBank)}</strong></div>
+        <div className="report-card"><span>Credit added</span><strong>{formatCurrency(ledgerSummary.creditAddedToday)}</strong></div>
+        <div className="report-card"><span>Debit added</span><strong>{formatCurrency(ledgerSummary.debitAddedToday)}</strong></div>
         <div className="report-card"><span>Best seller</span><strong>{bestSeller}</strong></div>
       </div>
 
@@ -3722,6 +4252,10 @@ function ReportsPanel({
           <div className="stack-row"><div><strong>Menu items live</strong><small>{menuCount} available dishes</small></div><span className="stack-tag">Live</span></div>
           <div className="stack-row"><div><strong>Paid orders</strong><small>{paidOrders.length} completed bills</small></div><span className="stack-tag">{paidOrders.length}</span></div>
           <div className="stack-row"><div><strong>Estimated profit</strong><small>Sales − expenses − estimated item cost</small></div><span className="stack-tag">{formatCurrency(totalSales - totalExpense - itemCost)}</span></div>
+          <div className="stack-row"><div><strong>Credit added</strong><small>Customer balances created on {selectedDate}</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.creditAddedToday)}</span></div>
+          <div className="stack-row"><div><strong>Debit added</strong><small>Restaurant balances created on {selectedDate}</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.debitAddedToday)}</span></div>
+          <div className="stack-row"><div><strong>Credit received today</strong><small>Customer repayments</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.creditReceivedToday)}</span></div>
+          <div className="stack-row"><div><strong>Debit paid today</strong><small>Supplier / other repayments</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.debitPaidToday)}</span></div>
           {periodExpenses.slice(0, 5).map((expense) => (
             <div className="stack-row" key={expense.id}><div><strong>{expense.title ?? expense.category}</strong><small>{expense.category} · {new Date(expense.date).toLocaleDateString()}</small></div><span className="stack-tag">{formatCurrency(expense.amount)}</span></div>
           ))}
@@ -3738,13 +4272,45 @@ function ReportsPanel({
           <div className="stack-list">
             <h3>Daily closings · last 7 days</h3>
             {periodClosings.length ? periodClosings.map((closing) => (
-              <button type="button" className="stack-row saved-closing-row" key={closing.id} onClick={() => { setSelectedClosing(closing); setSelectedDate(closing.date) }}>
-                <div><strong>{closing.date} · Daily closing</strong><small>Closed by {closing.closedBy} · {formatTime(closing.closedAt)} · Cash {formatCurrency(closing.totalCash)} · Easypaisa {formatCurrency(closing.totalEasypaisa)} · Bank {formatCurrency(closing.totalBank)}</small></div>
-                <span className="closing-totals">
-                  <span>Revenue {formatCurrency(closing.totalSale)}</span>
-                  <span>Profit {formatCurrency(closing.profit)}</span>
-                </span>
-              </button>
+              <div className="saved-closing-item" key={closing.id}>
+                <button type="button" className="stack-row saved-closing-row" onClick={() => {
+                  setSelectedClosing((current) => current?.id === closing.id ? null : closing)
+                  setSelectedDate(closing.date)
+                }}>
+                  <div><strong>{closing.date} · Daily closing · {formatTime(closing.closedAt)}</strong><small>Closed by {closing.closedBy} · Cash {formatCurrency(closing.totalCash)} · Easypaisa {formatCurrency(closing.totalEasypaisa)} · Bank {formatCurrency(closing.totalBank)}</small></div>
+                  <span className="closing-totals">
+                    <span>Revenue {formatCurrency(closing.totalSale)}</span>
+                    <span>Profit {formatCurrency(closing.profit)}</span>
+                  </span>
+                </button>
+                {selectedClosing?.id === closing.id && (
+                  <div className="saved-closing-summary inline-saved-closing-summary">
+                    <div className="panel-heading">
+                      <div><h2>Closing details · {closing.date}</h2><p>Closed by {closing.closedBy} at {formatTime(closing.closedAt)}</p></div>
+                      <button type="button" className="primary-button" onClick={printClosingSummary}><Printer size={15} /> Print closing</button>
+                    </div>
+                    <div className="report-grid">
+                      <div className="report-card"><span>Orders</span><strong>{closing.orderCount ?? 0}</strong></div>
+                      <div className="report-card"><span>Sales</span><strong>{formatCurrency(closing.totalSale)}</strong></div>
+                      <div className="report-card"><span>Cash</span><strong>{formatCurrency(closing.totalCash)}</strong></div>
+                      <div className="report-card"><span>Cash submitted</span><strong>{formatCurrency(closing.cashierSubmittedAmount)}</strong></div>
+                      <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(closing.totalEasypaisa)}</strong></div>
+                      <div className="report-card"><span>Bank</span><strong>{formatCurrency(closing.totalBank)}</strong></div>
+                      <div className="report-card"><span>Expenses</span><strong>{formatCurrency(closing.totalExpense)}</strong></div>
+                      <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(closing.estimatedItemCost)}</strong></div>
+                      <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(closing.cashInHand)}</strong></div>
+                      <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(closing.profit)}</strong></div>
+                      <div className="report-card"><span>Best seller</span><strong>{closing.bestSeller ? `${closing.bestSeller.name} · ${closing.bestSeller.quantity}` : 'Not recorded'}</strong></div>
+                    </div>
+                    <div className="closing-sold-items">
+                      <h3>Items sold · preview only</h3>
+                      {getSoldItemBreakdown(closing).length ? getSoldItemBreakdown(closing).map((item) => (
+                        <div className="stack-row" key={item.name}><strong>{item.name}</strong><span className="stack-tag">{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })}</span></div>
+                      )) : <p>No item sales recorded for this closing.</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
             )) : <div className="empty-box">No saved closings in the last 7 days.</div>}
           </div>
         </div>
@@ -3753,13 +4319,14 @@ function ReportsPanel({
         <h2>Weekly summaries · older than 7 days</h2>
         <div className="stack-list">
           {closingArchive.weekly.length ? closingArchive.weekly.map((summary) => (
-            <div className="stack-row archived-closing-row" key={summary.id}>
+            <button type="button" className="stack-row archived-closing-row archive-preview-trigger" key={summary.id} onClick={() => setSelectedArchiveReport(summary)}>
               <div><strong>{summary.label}</strong><small>{summary.closingCount} archived closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)} · Item cost {formatCurrency(summary.estimatedItemCost)}</small></div>
               <span className="closing-totals">
                 <span>Revenue {formatCurrency(summary.totalSale)}</span>
                 <span>Profit {formatCurrency(summary.profit)}</span>
               </span>
-            </div>
+              <span className="archive-preview-hint">View full report →</span>
+            </button>
           )) : <div className="empty-box">Weekly summaries appear after a closing is more than 7 days old.</div>}
         </div>
       </div>
@@ -3767,36 +4334,113 @@ function ReportsPanel({
         <h2>Monthly summaries · closings older than 4 weeks</h2>
         <div className="stack-list">
           {closingArchive.monthly.length ? closingArchive.monthly.map((summary) => (
-            <div className="stack-row archived-closing-row" key={summary.id}>
+            <button type="button" className="stack-row archived-closing-row archive-preview-trigger" key={summary.id} onClick={() => setSelectedArchiveReport(summary)}>
               <div><strong>{summary.label}</strong><small>{summary.closingCount} daily closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)} · Item cost {formatCurrency(summary.estimatedItemCost)}</small></div>
               <span className="closing-totals">
                 <span>Revenue {formatCurrency(summary.totalSale)}</span>
                 <span>Profit {formatCurrency(summary.profit)}</span>
               </span>
-            </div>
+              <span className="archive-preview-hint">View full report →</span>
+            </button>
           )) : <div className="empty-box">Monthly summaries appear when closings are more than 4 weeks old.</div>}
         </div>
       </div>
-      {displayedClosing && (
-        <div className="panel list-panel report-list saved-closing-summary">
-          <div className="panel-heading">
-            <div><h2>Saved closing · {displayedClosing.date}</h2><p>Closed by {displayedClosing.closedBy} at {formatTime(displayedClosing.closedAt)}</p></div>
-            <button type="button" className="primary-button" onClick={printClosingSummary}><Printer size={15} /> Print closing</button>
-          </div>
-          <div className="report-grid">
-            <div className="report-card"><span>Orders</span><strong>{closingOrderCount}</strong></div>
-            <div className="report-card"><span>Sales</span><strong>{formatCurrency(displayedClosing.totalSale)}</strong></div>
-            <div className="report-card"><span>Cash</span><strong>{formatCurrency(displayedClosing.totalCash)}</strong></div>
-            <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(displayedClosing.totalEasypaisa)}</strong></div>
-            <div className="report-card"><span>Bank</span><strong>{formatCurrency(displayedClosing.totalBank)}</strong></div>
-            <div className="report-card"><span>Expenses</span><strong>{formatCurrency(displayedClosing.totalExpense)}</strong></div>
-            <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(displayedClosing.estimatedItemCost)}</strong></div>
-            <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(displayedClosing.profit)}</strong></div>
-            <div className="report-card"><span>Best seller</span><strong>{displayedClosing.bestSeller ? `${displayedClosing.bestSeller.name} · ${displayedClosing.bestSeller.quantity} sold` : 'Not recorded'}</strong></div>
-            <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(displayedClosing.cashInHand)}</strong></div>
-            <div className="report-card"><span>Cash submitted</span><strong>{formatCurrency(displayedClosing.cashierSubmittedAmount)}</strong></div>
-          </div>
+      {selectedArchiveReport && (
+        <div className="archive-report-backdrop">
+          <section className="archive-report-preview" role="dialog" aria-modal="true" aria-labelledby="archive-report-title">
+            <header className="archive-report-heading">
+              <div>
+                <span>FULL PERIOD REPORT</span>
+                <h2 id="archive-report-title">{selectedArchiveReport.label}</h2>
+                <p>{selectedArchiveReport.closingCount} saved daily closings · {selectedArchiveReport.orderCount} orders</p>
+              </div>
+              <button type="button" className="mobile-cart-close archive-report-close" onClick={() => setSelectedArchiveReport(null)} aria-label="Close report preview"><X size={18} /></button>
+            </header>
+            <div className="archive-report-scroll">
+              <div className="report-grid archive-report-metrics">
+                <div className="report-card"><span>Total sales</span><strong>{formatCurrency(selectedArchiveReport.totalSale)}</strong></div>
+                <div className="report-card"><span>Cash</span><strong>{formatCurrency(selectedArchiveReport.totalCash)}</strong></div>
+                <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(selectedArchiveReport.totalEasypaisa)}</strong></div>
+                <div className="report-card"><span>Bank</span><strong>{formatCurrency(selectedArchiveReport.totalBank)}</strong></div>
+                <div className="report-card"><span>Expenses</span><strong>{formatCurrency(selectedArchiveReport.totalExpense)}</strong></div>
+                <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(selectedArchiveReport.estimatedItemCost)}</strong></div>
+                <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(selectedArchiveReport.profit)}</strong></div>
+                <div className="report-card"><span>Best seller</span><strong>{selectedArchiveReport.bestSeller ? `${selectedArchiveReport.bestSeller.name} · ${selectedArchiveReport.bestSeller.quantity}` : 'Not recorded'}</strong></div>
+              </div>
+              <div className="archive-report-day-list">
+                <h3>Daily closing details</h3>
+                <div className="recent-table-wrap">
+                  <table className="recent-table archive-report-table">
+                    <thead><tr><th>DATE</th><th>ORDERS</th><th>SALES</th><th>CASH</th><th>EASYPAISA</th><th>BANK</th><th>EXPENSE</th><th>ITEM COST</th><th>PROFIT</th></tr></thead>
+                    <tbody>{selectedArchiveReport.dailyClosings.map((closing) => (
+                      <tr key={closing.id}>
+                        <td>{closing.date}</td>
+                        <td>{closing.orderCount ?? 0}</td>
+                        <td>{formatCurrency(closing.totalSale)}</td>
+                        <td>{formatCurrency(closing.totalCash)}</td>
+                        <td>{formatCurrency(closing.totalEasypaisa)}</td>
+                        <td>{formatCurrency(closing.totalBank)}</td>
+                        <td>{formatCurrency(closing.totalExpense)}</td>
+                        <td>{formatCurrency(closing.estimatedItemCost)}</td>
+                        <td>{formatCurrency(closing.profit)}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <footer className="archive-report-actions">
+              <button type="button" className="secondary-button" onClick={() => setSelectedArchiveReport(null)}>Cancel</button>
+              <button type="button" className="primary-button" onClick={printArchiveReport}><Printer size={15} /> Print / Save PDF</button>
+            </footer>
+          </section>
         </div>
+      )}
+      {printPreview && (
+        <div className="archive-report-backdrop">
+          <section className="archive-report-preview report-summary-confirmation" role="dialog" aria-modal="true" aria-labelledby="report-summary-title">
+            <header className="archive-report-heading">
+              <div>
+                <span>PRINT SUMMARY PREVIEW</span>
+                <h2 id="report-summary-title">{printPreview.title}</h2>
+                <p>{printPreview.subtitle}</p>
+              </div>
+              <button type="button" className="mobile-cart-close archive-report-close" onClick={() => setPrintPreview(null)} aria-label="Close print preview"><X size={18} /></button>
+            </header>
+            <div className="report-summary-content">
+              <div className="report-summary-preview-rows">
+                {printPreview.rows.map((row) => (
+                  <div className="stack-row" key={row.label}>
+                    <strong>{row.label}</strong><span className="stack-tag">{row.value}</span>
+                  </div>
+                ))}
+              </div>
+              {printPreview.items && (
+                <div className="report-summary-preview-items">
+                  <h3>Items sold · preview only · not printed</h3>
+                  {printPreview.items.length ? printPreview.items.map((item) => (
+                    <div className="stack-row" key={item.name}><strong>{item.name}</strong><span>{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })}</span></div>
+                  )) : <p>No item sales recorded for this closing.</p>}
+                </div>
+              )}
+            </div>
+            <footer className="archive-report-actions">
+              <button type="button" className="secondary-button" onClick={() => setPrintPreview(null)}>Cancel</button>
+              <button type="button" className="primary-button" onClick={confirmPrintSummary}><Printer size={15} /> Confirm &amp; Print / Save PDF</button>
+            </footer>
+          </section>
+        </div>
+      )}
+      {printPreview && (
+        <section className="report-print-summary">
+          <h1>{printPreview.title}</h1>
+          <p>{printPreview.subtitle}</p>
+          <table>
+            <tbody>{printPreview.rows.map((row) => (
+              <tr key={row.label}><th>{row.label}</th><td>{row.value}</td></tr>
+            ))}</tbody>
+          </table>
+        </section>
       )}
     </section>
   )
@@ -4141,9 +4785,15 @@ function SettingsPanel({
               <span>Restaurant name</span>
               <input value={settingsDraft.restaurantName} onChange={(event) => { setSettingsDraft({ ...settingsDraft, restaurantName: event.target.value }); setSettingsSaved(false) }} />
             </label>
-            <label>
-              <span>Phone</span>
-              <input value={settingsDraft.phone} onChange={(event) => { setSettingsDraft({ ...settingsDraft, phone: event.target.value }); setSettingsSaved(false) }} />
+            <label className="full-span">
+              <span>Receipt phone numbers</span>
+              <textarea
+                rows={2}
+                value={settingsDraft.phone}
+                onChange={(event) => { setSettingsDraft({ ...settingsDraft, phone: event.target.value }); setSettingsSaved(false) }}
+                placeholder="Separate multiple numbers with commas"
+              />
+              <small>All listed numbers will be printed on the receipt.</small>
             </label>
             <label className="full-span">
               <span>Address</span>
@@ -4269,6 +4919,7 @@ function DailyClosingPanel({
   orders,
   expenses,
   closings,
+  creditDebit,
   closedBy,
   now,
   onClose,
@@ -4276,12 +4927,15 @@ function DailyClosingPanel({
   orders: Order[]
   expenses: Expense[]
   closings: DailyClosing[]
+  creditDebit: CreditDebitEntry[]
   closedBy: string
   now: Date
   onClose: (closing: DailyClosing) => void
 }) {
   const date = localDateKey(now)
-  const [submittedAmount, setSubmittedAmount] = useState('')
+  const todayClosings = closings
+    .filter((closing) => closing.date === date)
+    .sort((first, second) => second.closedAt.localeCompare(first.closedAt))
   const todayOrderCount = orders.filter((order) =>
     order.status !== 'cancelled' && localDateKey(new Date(order.createdAt)) === date,
   ).length
@@ -4297,6 +4951,7 @@ function DailyClosingPanel({
     .filter((order) => order.paymentMethod === 'Bank' || order.paymentMethod === 'Account' || order.paymentMethod === 'Card')
     .reduce((sum, order) => sum + order.total, 0)
   const totalExpense = expenses.filter((expense) => localDateKey(new Date(expense.date)) === date).reduce((sum, expense) => sum + expense.amount, 0)
+  const creditDebitSummary = getCreditDebitSummary(creditDebit, date)
   const estimatedItemCost = saleOrders.reduce((sum, order) => sum + order.items.reduce((itemSum, item) => itemSum + item.unitCost * item.quantity, 0), 0)
   const soldItems = new Map<string, number>()
   saleOrders.forEach((order) => {
@@ -4304,19 +4959,23 @@ function DailyClosingPanel({
   })
   const topSeller = [...soldItems.entries()].sort((first, second) => second[1] - first[1])[0]
   const bestSeller = topSeller ? { name: topSeller[0], quantity: topSeller[1] } : null
-  const cashierSubmittedAmount = Number(submittedAmount) || 0
+  const soldItemBreakdown = [...soldItems.entries()]
+    .map(([name, quantity]) => ({ name, quantity }))
+    .sort((first, second) => second.quantity - first.quantity)
+  const cashierSubmittedAmount = totalCash
   const cashInHand = totalCash - cashierSubmittedAmount
-  const existingClosing = closings.find((closing) => closing.date === date && closing.shift === 'Daily')
 
   const closeDay = () => {
-    if (existingClosing) return
     const confirmation = [
+      `Closing number: ${todayClosings.length + 1}`,
       `Orders today: ${todayOrderCount}`,
       `Total sale: ${formatCurrency(totalSale)}`,
       `Best seller: ${bestSeller ? `${bestSeller.name} (${bestSeller.quantity})` : 'None'}`,
       `Cash: ${formatCurrency(totalCash)}`,
       `Easypaisa: ${formatCurrency(totalEasypaisa)}`,
       `Bank: ${formatCurrency(totalBank)}`,
+      `Credit added: ${formatCurrency(creditDebitSummary.creditAddedToday)}`,
+      `Debit added: ${formatCurrency(creditDebitSummary.debitAddedToday)}`,
       `Cash submitted: ${formatCurrency(cashierSubmittedAmount)}`,
       `Cash remaining: ${formatCurrency(cashInHand)}`,
     ].join('\n')
@@ -4337,6 +4996,7 @@ function DailyClosingPanel({
       cashierSubmittedAmount,
       orderCount: todayOrderCount,
       bestSeller,
+      soldItems: soldItemBreakdown,
       estimatedItemCost,
       profit: totalSale - totalExpense - estimatedItemCost,
     })
@@ -4358,6 +5018,8 @@ function DailyClosingPanel({
         <div className="report-card"><span>Total cash</span><strong>{formatCurrency(totalCash)}</strong></div>
         <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(totalEasypaisa)}</strong></div>
         <div className="report-card"><span>Bank</span><strong>{formatCurrency(totalBank)}</strong></div>
+        <div className="report-card"><span>Credit added</span><strong>{formatCurrency(creditDebitSummary.creditAddedToday)}</strong></div>
+        <div className="report-card"><span>Debit added</span><strong>{formatCurrency(creditDebitSummary.debitAddedToday)}</strong></div>
         <div className="report-card"><span>Best seller</span><strong>{bestSeller ? `${bestSeller.name} · ${bestSeller.quantity} sold` : 'No sales yet'}</strong></div>
         <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(cashInHand)}</strong></div>
       </div>
@@ -4367,13 +5029,32 @@ function DailyClosingPanel({
         <div className="stack-list">
           <div className="stack-row"><div><strong>Total expense</strong><small>Expenses entered today</small></div><span className="stack-tag">{formatCurrency(totalExpense)}</span></div>
           <div className="stack-row"><div><strong>Estimated item cost</strong><small>From order item costs</small></div><span className="stack-tag">{formatCurrency(estimatedItemCost)}</span></div>
-          <div className="stack-row"><div><strong>Cashier submitted</strong><small>Enter the amount handed over</small></div><label className="closing-submitted"><span>Rs</span><input type="number" min="0" required aria-label="Cashier submitted amount" value={submittedAmount} onChange={(event) => setSubmittedAmount(event.target.value)} /></label></div>
+          <div className="stack-row"><div><strong>Cash submitted</strong><small>Automatically matches recorded cash payments</small></div><span className="stack-tag">{formatCurrency(cashierSubmittedAmount)}</span></div>
           <div className="stack-row"><div><strong>Net operating result</strong><small>Sales − expenses − estimated item cost</small></div><span className="stack-tag">{formatCurrency(totalSale - totalExpense - estimatedItemCost)}</span></div>
         </div>
-        {existingClosing ? (
-          <div className="settings-note">Today was closed by {existingClosing.closedBy} at {formatTime(existingClosing.closedAt)}. The saved daily report is available in Reports.</div>
-        ) : (
-          <button className="primary-button" type="button" style={{ marginTop: '14px' }} disabled={!submittedAmount.trim() || cashierSubmittedAmount < 0} onClick={closeDay}>Close day and save report</button>
+        {todayClosings.length > 0 && (
+          <div className="settings-note">Today already has {todayClosings.length} saved closing{todayClosings.length === 1 ? '' : 's'}. You can save another snapshot at any time.</div>
+        )}
+          <div className="closing-sold-items">
+            <h3>Items sold today</h3>
+            {soldItemBreakdown.length ? soldItemBreakdown.map((item) => (
+              <div className="stack-row" key={item.name}>
+                <strong>{item.name}</strong>
+                <span className="stack-tag">{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })}</span>
+              </div>
+            )) : <p>No paid items recorded yet.</p>}
+          </div>
+        <button className="primary-button" type="button" style={{ marginTop: '14px' }} onClick={closeDay}>Save closing #{todayClosings.length + 1}</button>
+        {todayClosings.length > 0 && (
+          <div className="stack-list" style={{ marginTop: '16px' }}>
+            <h3>Today’s saved closings</h3>
+            {todayClosings.map((closing, index) => (
+              <div className="stack-row" key={closing.id}>
+                <div><strong>Closing #{todayClosings.length - index}</strong><small>{formatTime(closing.closedAt)} · {closing.closedBy}</small></div>
+                <span className="stack-tag">{formatCurrency(closing.totalSale)}</span>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </section>
@@ -4395,6 +5076,8 @@ type DashboardProps = {
   onInventory: () => void
   onOpenOrder: (order: Order) => void
   canCreateOrders: boolean
+  isOwner: boolean
+  onApplyOwnerDiscount: (orderId: string, discount: number) => boolean
 }
 
 function Dashboard({
@@ -4412,7 +5095,13 @@ function Dashboard({
   onInventory,
   onOpenOrder,
   canCreateOrders,
+  isOwner,
+  onApplyOwnerDiscount,
 }: DashboardProps) {
+  const [reviewedOrder, setReviewedOrder] = useState<Order | null>(null)
+  const [discountAmountInput, setDiscountAmountInput] = useState('')
+  const [discountPercentInput, setDiscountPercentInput] = useState('')
+  const [customerPaysInput, setCustomerPaysInput] = useState('')
   const bestSellers = useMemo(() => {
     const counts = new Map<string, number>()
     todaysPaidOrders.forEach((order) =>
@@ -4441,10 +5130,62 @@ function Dashboard({
     }
   })
   const maxSales = Math.max(...weekData.map((day) => day.sales), 1)
-  const recentOrders = [...todaysOrders]
+  const sortedRecentOrders = [...todaysOrders]
     .sort((first, second) => new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime())
-    .slice(0, 5)
+  const billedUnpaidOrders = orders
+    .filter((order) => order.status === 'billed')
+    .sort((first, second) => new Date(second.updatedAt).getTime() - new Date(first.updatedAt).getTime())
+  const recentOrders = isOwner
+    ? [...billedUnpaidOrders, ...sortedRecentOrders.filter((order) => order.status !== 'billed')]
+      .slice(0, Math.max(5, billedUnpaidOrders.length))
+    : sortedRecentOrders.slice(0, 5)
   const lowStock = inventory.filter((item) => item.stock <= item.alertThreshold)
+  const reviewedDiscount = reviewedOrder
+    ? Math.round(Math.min(reviewedOrder.subtotal, Math.max(0, Number(discountAmountInput) || 0)) * 100) / 100
+    : 0
+  const reviewedTotal = reviewedOrder
+    ? calculateOrderTotal(reviewedOrder.subtotal, reviewedDiscount, reviewedOrder.taxRate ?? 0)
+    : 0
+  const reviewedPercent = reviewedOrder?.subtotal ? reviewedDiscount / reviewedOrder.subtotal * 100 : 0
+  const openOrderReview = (order: Order) => {
+    setReviewedOrder(order)
+    const discount = Math.min(order.subtotal, Math.max(0, order.discount))
+    setDiscountAmountInput(discount.toFixed(2))
+    setDiscountPercentInput(order.subtotal ? (discount / order.subtotal * 100).toFixed(2) : '0')
+    setCustomerPaysInput(String(order.total))
+  }
+  const updateDiscountAmount = (value: string) => {
+    setDiscountAmountInput(value)
+    if (!reviewedOrder || value.trim() === '') return
+    const amount = Math.round(Math.min(reviewedOrder.subtotal, Math.max(0, Number(value) || 0)) * 100) / 100
+    setDiscountPercentInput(reviewedOrder.subtotal ? (amount / reviewedOrder.subtotal * 100).toFixed(2) : '0')
+    setCustomerPaysInput(String(calculateOrderTotal(reviewedOrder.subtotal, amount, reviewedOrder.taxRate ?? 0)))
+  }
+  const updateDiscountPercent = (value: string) => {
+    setDiscountPercentInput(value)
+    if (!reviewedOrder || value.trim() === '') return
+    const percent = Math.min(100, Math.max(0, Number(value) || 0))
+    const amount = Math.round(reviewedOrder.subtotal * percent) / 100
+    setDiscountAmountInput(amount.toFixed(2))
+    setCustomerPaysInput(String(calculateOrderTotal(reviewedOrder.subtotal, amount, reviewedOrder.taxRate ?? 0)))
+  }
+  const updateCustomerPays = (value: string) => {
+    setCustomerPaysInput(value)
+    if (!reviewedOrder || value.trim() === '') return
+    const amount = calculateDiscountForCustomerTotal(reviewedOrder.subtotal, reviewedOrder.taxRate ?? 0, Number(value))
+    setDiscountAmountInput(amount.toFixed(2))
+    setDiscountPercentInput(reviewedOrder.subtotal ? (amount / reviewedOrder.subtotal * 100).toFixed(2) : '0')
+  }
+  const saveOwnerDiscount = () => {
+    if (!reviewedOrder || reviewedOrder.status !== 'billed') return
+    const amount = Math.round(Math.min(reviewedOrder.subtotal, Math.max(0, Number(discountAmountInput) || 0)) * 100) / 100
+    const nextTotal = calculateOrderTotal(reviewedOrder.subtotal, amount, reviewedOrder.taxRate ?? 0)
+    const originalTotal = getOrderTotalBeforeDiscount(reviewedOrder)
+    if (!window.confirm(
+      `${reviewedOrder.number}\nOriginal bill: ${formatCurrency(originalTotal)}\nDiscount: ${formatCurrency(amount)} (${reviewedPercent.toFixed(2)}%)\nCustomer pays: ${formatCurrency(nextTotal)}\n\nUpdate this unpaid bill?`,
+    )) return
+    if (onApplyOwnerDiscount(reviewedOrder.id, amount)) setReviewedOrder(null)
+  }
 
   return (
     <section className="screen-content dashboard-content">
@@ -4579,7 +5320,7 @@ function Dashboard({
         <div className="panel-heading">
           <div>
             <h2>Recent orders</h2>
-            <p>Your latest service at a glance</p>
+            <p>{isOwner ? 'Unpaid bills appear first. Tap one to review or adjust it.' : 'Your latest service at a glance'}</p>
           </div>
           <button className="text-button" type="button" onClick={onNavigate}>{canCreateOrders ? 'New order' : 'View reports'} <ArrowUpRight size={14} /></button>
         </div>
@@ -4591,13 +5332,16 @@ function Dashboard({
               </thead>
               <tbody>
                 {recentOrders.map((order) => (
-                  <tr key={order.id} onClick={() => onOpenOrder(order)} className="order-row-clickable">
+                  <tr key={order.id} onClick={() => isOwner ? openOrderReview(order) : onOpenOrder(order)} className="order-row-clickable">
                     <td><strong className="order-number">{order.number}</strong></td>
                     <td><span className="table-pill">{order.table}</span></td>
                     <td className="recent-items">{order.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')}</td>
-                    <td><strong>{formatCurrency(order.total)}</strong></td>
+                    <td>
+                      <strong>{formatCurrency(order.total)}</strong>
+                      {order.discount > 0 && <small className="owner-bill-adjustment">Bill {formatCurrency(getOrderTotalBeforeDiscount(order))} · discount {formatCurrency(order.discount)}</small>}
+                    </td>
                     <td className="recent-time">{formatTime(order.createdAt)}</td>
-                    <td><span className={`status-pill ${order.status === 'paid' ? 'paid' : order.status === 'cancelled' ? 'cancelled' : 'unpaid'}`}>{order.status === 'paid' ? 'Paid' : order.status === 'cancelled' ? 'Cancelled' : `${order.status[0].toUpperCase()}${order.status.slice(1)}`}</span></td>
+                    <td><span className={`status-pill ${order.status === 'paid' ? 'paid' : order.status === 'cancelled' ? 'cancelled' : 'unpaid'}`}>{order.status === 'billed' ? 'Unpaid bill' : order.status === 'paid' ? 'Paid' : order.status === 'cancelled' ? 'Cancelled' : `${order.status[0].toUpperCase()}${order.status.slice(1)}`}</span></td>
                   </tr>
                 ))}
               </tbody>
@@ -4623,6 +5367,62 @@ function Dashboard({
             ))}
           </div>
         </section>
+      )}
+      {reviewedOrder && (
+        <div className="archive-report-backdrop">
+          <section className="archive-report-preview owner-order-review" role="dialog" aria-modal="true" aria-labelledby="owner-order-review-title">
+            <header className="archive-report-heading">
+              <div>
+                <span>OWNER · UNPAID ORDER</span>
+                <h2 id="owner-order-review-title">{reviewedOrder.number} · {reviewedOrder.table}</h2>
+                <p>{reviewedOrder.orderType} · {formatTime(reviewedOrder.createdAt)} · {reviewedOrder.status}</p>
+              </div>
+              <button type="button" className="mobile-cart-close archive-report-close" onClick={() => setReviewedOrder(null)} aria-label="Close order details"><X size={18} /></button>
+            </header>
+            <div className="owner-order-review-content">
+              <h3>Order items</h3>
+              <div className="owner-order-item-list">
+                {reviewedOrder.items.map((item) => (
+                  <div className="stack-row" key={`${reviewedOrder.id}-${item.lineId ?? item.menuItemId}`}>
+                    <span>{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })} × {item.name}</span>
+                    <strong>{formatCurrency(item.price * item.quantity)}</strong>
+                  </div>
+                ))}
+              </div>
+              <div className="report-grid owner-order-totals">
+                  <div className="report-card"><span>Bill before discount</span><strong>{formatCurrency(getOrderTotalBeforeDiscount(reviewedOrder))}</strong></div>
+                  <div className="report-card"><span>Discount</span><strong>{formatCurrency(reviewedDiscount)} · {reviewedPercent.toFixed(2)}%</strong></div>
+                  <div className="report-card"><span>Customer pays</span><strong>{formatCurrency(reviewedTotal)}</strong></div>
+              </div>
+              {reviewedOrder.status === 'billed' ? (
+                <>
+                  <h3>Adjust discount · cashier bill updates when synced</h3>
+                  <div className="form-grid owner-discount-fields">
+                    <label>
+                      <span>Discount percent</span>
+                      <input type="number" min="0" max="100" step="0.01" value={discountPercentInput} onChange={(event) => updateDiscountPercent(event.target.value)} onBlur={() => setDiscountPercentInput(reviewedPercent.toFixed(2))} />
+                    </label>
+                    <label>
+                      <span>Discount amount (Rs)</span>
+                      <input type="number" min="0" max={reviewedOrder.subtotal} step="0.01" value={discountAmountInput} onChange={(event) => updateDiscountAmount(event.target.value)} />
+                    </label>
+                    <label className="full-span">
+                      <span>Customer pays (Rs)</span>
+                      <input type="number" min="0" step="1" value={customerPaysInput} onChange={(event) => updateCustomerPays(event.target.value)} />
+                    </label>
+                  </div>
+                  <p className="ledger-help">The percentage is calculated from the original subtotal. The printed customer receipt shows the items and final total, not the discount.</p>
+                </>
+              ) : (
+                <p className="settings-note">Discount adjustment will be available after the cashier generates the bill.</p>
+              )}
+            </div>
+            <footer className="archive-report-actions">
+              <button type="button" className="secondary-button" onClick={() => setReviewedOrder(null)}>Close</button>
+              {reviewedOrder.status === 'billed' && <button type="button" className="primary-button" onClick={saveOwnerDiscount}>Update bill for cashier</button>}
+            </footer>
+          </section>
+        </div>
       )}
     </section>
   )

@@ -90,6 +90,7 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
     }))),
     settings,
     expenses: savedData.expenses ?? initialRestaurantData.expenses,
+    creditDebit: savedData.creditDebit ?? initialRestaurantData.creditDebit,
     menu: menu.map((item) => {
       const defaultItem = initialRestaurantData.menu.find((entry) => entry.id === item.id)
       return {
