@@ -1639,7 +1639,7 @@ function App() {
             </div>
           </div>
 
-          {!licenseStatus.valid && (
+          {!licenseStatus.valid && accounts.length === 0 && (
             <div className="license-tagline">
               <span>Machine code</span>
               <strong>{machineId}</strong>
