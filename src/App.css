@@ -2,11 +2,86 @@
   min-height: 100vh;
 }
 
+.hall-filter {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0 0 12px;
+}
+
+.hall-filter button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #e3ebe3;
+  border-radius: 999px;
+  color: #647568;
+  background: white;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hall-filter button.selected {
+  border-color: #286347;
+  color: white;
+  background: #286347;
+}
+
+.hall-filter.compact {
+  margin: 0;
+  padding: 2px 0 4px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.hall-filter.compact button {
+  flex: 0 0 auto;
+}
+
+.service-table-hall {
+  color: #839287;
+  font-size: 9px;
+}
+
+.move-table-field {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  color: #78877c;
+  font-size: 10px;
+}
+
+.move-table-field select {
+  min-height: 38px;
+  border: 1px solid #e4eae4;
+  border-radius: 8px;
+  color: #3e5544;
+  background: white;
+  font: inherit;
+}
+
 .service-table-group {
   display: grid;
   min-width: 0;
   align-content: start;
   gap: 7px;
+}
+
+.table-settings-chip select {
+  max-width: 150px;
+  min-height: 30px;
+  padding: 0 7px;
+  border: 1px solid #e5ebe5;
+  border-radius: 7px;
+  color: #536458;
+  background: white;
+  font: inherit;
+  font-size: 10px;
+}
+
+.add-hall-form {
+  margin-top: 10px;
 }
 
 .table-new-party-button,
@@ -1141,6 +1216,26 @@ p {
   background: #fbfcfa;
 }
 
+.report-print-copy {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border: 1px solid #dfe9df;
+  border-radius: 7px;
+  color: #386849;
+  background: #f7fbf7;
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.report-print-copy:hover {
+  border-color: #9fc2a4;
+  background: #edf7ee;
+}
+
 .order-number {
   color: #45594b;
   font-size: 9px;
@@ -1951,8 +2046,14 @@ p {
 }
 
 .menu-toolbar {
+  position: sticky;
+  z-index: 12;
+  top: 70px;
   display: grid;
   gap: 12px;
+  padding: 8px 0;
+  background: rgba(248, 250, 247, 0.97);
+  backdrop-filter: blur(10px);
 }
 
 .category-tabs {
@@ -3759,6 +3860,22 @@ p {
   font-size: 10px;
 }
 
+.print-preview-sheet .print-component-heading {
+  margin: 6px 0 2px 8px;
+  color: #67766a;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+}
+
+.print-preview-sheet .kitchen-component-line {
+  margin-left: 8px;
+  color: #26342a;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
 .print-preview-sheet .print-total {
   padding-top: 7px;
   border-top: 1px solid #68716a;
@@ -4234,6 +4351,21 @@ p {
   display: none;
 }
 
+.report-print-brand {
+  margin-bottom: 5px;
+  color: #40614a;
+  font-size: 10pt;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+}
+
+.archive-report-print-brand {
+  display: block;
+  margin: 0 0 4px;
+  color: #40614a;
+  font-size: 11px;
+}
+
 .ledger-entry-heading {
   display: flex;
   align-items: center;
@@ -4633,6 +4765,22 @@ p {
   .print-document.kot .print-line {
     font-size: 11pt;
     font-weight: 700;
+  }
+
+  .print-document.kot .print-component-heading {
+    margin: 3px 0 2px 2mm;
+    color: #111;
+    font-size: 7.5pt;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+  }
+
+  .print-document.kot .kitchen-component-line {
+    margin: 2px 0 2px 2mm;
+    color: #111;
+    font-size: 9.5pt;
+    font-weight: 700;
+    line-height: 1.3;
   }
 
   .print-brand {
@@ -5103,6 +5251,8 @@ p {
 
   .menu-toolbar {
     gap: 8px;
+    top: calc(62px + env(safe-area-inset-top));
+    padding: 7px 0;
   }
 
   .category-tabs {
@@ -5517,6 +5667,13 @@ p {
     font-size: 20pt;
   }
 
+  .report-print-brand {
+    margin-bottom: 5px;
+    color: #202820;
+    font-size: 11pt;
+    font-weight: 800;
+  }
+
   .report-print-summary p {
     margin: 0 0 18px;
     color: #58645a;
@@ -5648,6 +5805,10 @@ p {
     padding-bottom: calc(62px + env(safe-area-inset-bottom));
   }
 
+  .menu-toolbar {
+    top: calc(62px + env(safe-area-inset-top));
+  }
+
   .topbar {
     height: calc(62px + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
@@ -5751,6 +5912,10 @@ p {
   .screen-content {
     padding-right: max(12px, env(safe-area-inset-right));
     padding-left: max(12px, env(safe-area-inset-left));
+  }
+
+  .menu-toolbar {
+    top: calc(57px + env(safe-area-inset-top));
   }
 
   .login-shell {

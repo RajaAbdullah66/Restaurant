@@ -50,6 +50,7 @@ import { getPlatterComponentSurcharge, getPlatterSurcharge } from './platterPric
 import { getClosingArchive, type ClosingPeriodSummary } from './closingSummaries'
 import { getCreditDebitSummary } from './creditDebit'
 import { calculateDiscountForCustomerTotal, calculateOrderTotal } from './orderPricing'
+import { getKitchenSentItems, getKitchenTicketUpdate } from './kitchenTickets'
 import {
   getSyncFingerprint,
   createSyncPayload,
@@ -120,6 +121,12 @@ function formatCurrency(value: number) {
 
 function getOrderTotalBeforeDiscount(order: Order) {
   return calculateOrderTotal(order.subtotal, 0, order.taxRate ?? 0)
+}
+
+function formatOrderLocation(order: Order) {
+  return order.orderType === 'Dine-in' && order.hall
+    ? `${order.hall} · ${order.table}`
+    : order.table
 }
 
 function getRestaurantPhoneNumbers(value: string) {
@@ -277,6 +284,8 @@ function App() {
   const [printMode, setPrintMode] = useState<PrintMode>(null)
   const [printOrder, setPrintOrder] = useState<Order | null>(null)
   const [pendingBillOrder, setPendingBillOrder] = useState<Order | null>(null)
+  const [editingBillOrderId, setEditingBillOrderId] = useState<string | null>(null)
+  const [billCopy, setBillCopy] = useState(false)
   const [mobileCartOpen, setMobileCartOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(loadSyncSettings)
@@ -286,6 +295,7 @@ function App() {
   const [supabaseUserEmail, setSupabaseUserEmail] = useState('')
   const [showAddTable, setShowAddTable] = useState(false)
   const [newTableName, setNewTableName] = useState('')
+  const [selectedHall, setSelectedHall] = useState('All halls')
   const syncBusy = useRef(false)
   const latestSyncPayload = useRef<SyncPayload | null>(null)
 
@@ -381,13 +391,20 @@ function App() {
       return
     }
 
+    const halls = payload.restaurantData.halls?.length ? payload.restaurantData.halls : initialRestaurantData.halls
+    const tableHalls = payload.restaurantData.tableHalls ?? initialRestaurantData.tableHalls
     setData((current) => ({
       ...payload.restaurantData,
       tables: payload.restaurantData.tables ?? initialRestaurantData.tables,
+      halls,
+      tableHalls,
       closings: payload.restaurantData.closings ?? [],
       creditDebit: payload.restaurantData.creditDebit ?? [],
       orders: pruneCompletedOrdersOlderThanOneWeek((payload.restaurantData.orders ?? []).map((order) => ({
         ...order,
+        ...(order.orderType === 'Dine-in'
+          ? { hall: order.hall ?? tableHalls[order.table] ?? halls[0] ?? 'Main Hall' }
+          : {}),
         shift: order.shift ?? payload.restaurantData.settings?.shift ?? 'Morning',
       }))),
       cart: current.cart,
@@ -665,7 +682,7 @@ function App() {
     () => data.orders.filter((order) => order.status !== 'paid' && order.status !== 'cancelled'),
     [data.orders],
   )
-  const billFinalized = activeOrder?.status === 'billed'
+  const billFinalized = activeOrder?.status === 'billed' && editingBillOrderId !== activeOrder.id
   const discount = billFinalized ? activeOrder?.discount ?? 0 : Math.min(Math.max(0, data.discount), cartSubtotal)
   const displayedSubtotal = billFinalized ? activeOrder?.subtotal ?? cartSubtotal : cartSubtotal
   const taxRate = billFinalized ? activeOrder?.taxRate ?? 0 : data.taxRate ?? 0
@@ -688,6 +705,9 @@ function App() {
     return ordersByTable
   }, [data.orders, data.tables])
   const occupiedTableCount = activeTableOrders.size
+  const visibleHallTables = data.tables.filter((table) =>
+    selectedHall === 'All halls' || (data.tableHalls[table] ?? data.halls[0] ?? 'Main Hall') === selectedHall,
+  )
 
   const visibleCategories = useMemo(() => {
     const customCategories = [...new Set(data.menu.map((item) => item.category))]
@@ -905,6 +925,9 @@ function App() {
         ).padStart(3, '0')}`,
       orderType: data.orderType,
       table: data.orderType === 'Dine-in' ? data.selectedTable : data.orderType,
+      ...(data.orderType === 'Dine-in'
+        ? { hall: data.tableHalls[data.selectedTable] ?? data.halls[0] ?? 'Main Hall' }
+        : {}),
       items,
       ...(data.orderType === 'Delivery' ? {
         customerName: data.deliveryDetails.name.trim(),
@@ -918,7 +941,9 @@ function App() {
       total: cartTotal,
       status:
         status === 'pending' && existing
-          ? JSON.stringify(existing.items) === JSON.stringify(items) &&
+          ? editingBillOrderId === existing.id
+            ? existing.status
+            : JSON.stringify(existing.items) === JSON.stringify(items) &&
             existing.customerName === (data.orderType === 'Delivery' ? data.deliveryDetails.name.trim() : undefined) &&
             existing.customerPhone === (data.orderType === 'Delivery' ? data.deliveryDetails.phone.trim() : undefined) &&
             existing.deliveryAddress === (data.orderType === 'Delivery' ? data.deliveryDetails.address.trim() : undefined)
@@ -929,6 +954,8 @@ function App() {
       shift: existing?.shift ?? data.settings.shift,
       submittedBy: existing?.submittedBy ?? loggedInUser?.displayName,
       submittedByRole: existing?.submittedByRole ?? loggedInUser?.role,
+      kitchenSentItems: existing?.kitchenSentItems,
+      kitchenUpdate: false,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }
@@ -1110,6 +1137,7 @@ function App() {
         const stockChange = getOrderConsumption(previousOrder, item.name) - getOrderConsumption(order, item.name)
 
         if (!stockChange) return item
+        if (previousOrder?.status === 'billed' && stockChange > 0) return item
 
         const roundedChange = Number(stockChange.toFixed(2))
         if (!roundedChange) return item
@@ -1190,12 +1218,14 @@ function App() {
   const printKitchenTicket = (order: Order) => {
     setPrintOrder(order)
     setPrintMode('kot')
+    setBillCopy(false)
   }
 
   const confirmPrintDocument = () => {
     if (!printOrder || !printMode) return
     if (pendingBillOrder && !saveOrder(pendingBillOrder, false)) return
     if (pendingBillOrder) {
+      setEditingBillOrderId(null)
       notify('Bill generated', `${pendingBillOrder.number} · ${formatCurrency(pendingBillOrder.total)}. Rates are now locked.`)
       setPendingBillOrder(null)
     }
@@ -1207,6 +1237,7 @@ function App() {
       setPrintOrder(null)
       setPrintMode(null)
       setPendingBillOrder(null)
+      setBillCopy(false)
     }
     document.body.classList.add(paperClass)
     window.addEventListener('afterprint', cleanup, { once: true })
@@ -1217,23 +1248,32 @@ function App() {
     setPrintOrder(null)
     setPrintMode(null)
     setPendingBillOrder(null)
+    setBillCopy(false)
   }
 
   const sendOrderToKitchen = () => {
     if (billFinalized) return
     const order = makeOrder('pending')
     if (!order) return
-    if (!saveOrder(order, false)) return
-    notify('Order sent to kitchen', `${order.number} · ${order.table}. It is available on the kitchen display.`)
-    printKitchenTicket(order)
+    const previousOrder = data.orders.find((savedOrder) => savedOrder.id === order.id)
+    const ticketUpdate = getKitchenTicketUpdate(previousOrder, order)
+    const savedOrder: Order = { ...order, kitchenSentItems: getKitchenSentItems(order) }
+    if (!saveOrder(savedOrder, false)) return
+    if (!ticketUpdate) {
+      notify('Order updated', `${order.number} has no new kitchen items to print.`)
+      return
+    }
+    notify(previousOrder ? 'Order extended' : 'Order sent to kitchen', `${order.number} · ${order.hall ? `${order.hall} · ` : ''}${order.table}.`)
+    printKitchenTicket(ticketUpdate)
   }
 
   const createWaiterOrder = () => {
     const order = makeOrder('pending')
     if (!order) return
-    if (!saveOrder(order, true)) return
-    notify('Order sent to kitchen', `${order.number} · ${order.table}. Cashier can now open and bill it.`)
-    printKitchenTicket(order)
+    const savedOrder: Order = { ...order, kitchenSentItems: getKitchenSentItems(order) }
+    if (!saveOrder(savedOrder, true)) return
+    notify('Order sent to kitchen', `${order.number} · ${formatOrderLocation(order)}. Cashier can now open and bill it.`)
+    printKitchenTicket(savedOrder)
     setMobileCartOpen(false)
   }
 
@@ -1241,6 +1281,7 @@ function App() {
     if (billFinalized) return
     const order = makeOrder('billed')
     if (!order) return
+    setBillCopy(false)
     setPrintOrder(order)
     setPrintMode('receipt')
     setPendingBillOrder(order)
@@ -1249,6 +1290,10 @@ function App() {
   const markOrderPaid = () => {
     const order = data.orders.find((savedOrder) => savedOrder.id === data.activeOrderId)
     if (!order || order.status === 'paid' || order.status === 'cancelled') return
+    if (order.status !== 'billed' || editingBillOrderId === order.id) {
+      notify('Generate the bill first', 'Confirm the latest bill before recording payment.')
+      return
+    }
     const updatedOrder = makeOrder('paid', paymentMethod)
     if (!updatedOrder) return
     if (!window.confirm(`Confirm receipt of ${formatCurrency(updatedOrder.total)} by ${paymentMethod}?`)) return
@@ -1259,7 +1304,12 @@ function App() {
   }
 
   const startNewOrder = () => {
+    if (editingBillOrderId && editingBillOrderId === data.activeOrderId) {
+      notify('Bill edits not saved', 'Confirm the revised bill or cancel bill edits before starting another order.')
+      return
+    }
     if (!data.cart.length && !data.activeOrderId) return
+    setEditingBillOrderId(null)
     updateData((current) => ({
       ...current,
       cart: [],
@@ -1272,12 +1322,20 @@ function App() {
   }
 
   const startOrderAtTable = (table: string) => {
+    if (editingBillOrderId && editingBillOrderId === data.activeOrderId) {
+      notify('Bill edits not saved', 'Confirm the revised bill or cancel bill edits before starting another table order.')
+      return
+    }
     if (data.cart.length) {
       if (!window.confirm(`Save the current order as a separate kitchen ticket, then start another order at ${table}?`)) return
       const currentOrder = makeOrder('pending')
-      if (!currentOrder || !saveOrder(currentOrder, true)) return
-      notify('Order sent to kitchen', `${currentOrder.number} · ${currentOrder.table}.`)
-      printKitchenTicket(currentOrder)
+      if (!currentOrder) return
+      const previousOrder = data.orders.find((savedOrder) => savedOrder.id === currentOrder.id)
+      const ticketUpdate = getKitchenTicketUpdate(previousOrder, currentOrder)
+      const savedOrder: Order = { ...currentOrder, kitchenSentItems: getKitchenSentItems(currentOrder) }
+      if (!saveOrder(savedOrder, true)) return
+      if (ticketUpdate) printKitchenTicket(ticketUpdate)
+      notify(previousOrder ? 'Order extended' : 'Order sent to kitchen', `${currentOrder.number} · ${formatOrderLocation(currentOrder)}.`)
     }
 
     updateData((current) => ({
@@ -1290,15 +1348,49 @@ function App() {
       taxRate: 0,
       deliveryDetails: { name: '', phone: '', address: '' },
     }))
+    setEditingBillOrderId(null)
     setScreen('pos')
     setMobileCartOpen(true)
     notify('New party order', `A separate order can now be entered for ${table}.`)
   }
 
+  const moveActiveOrderToTable = (targetTable: string) => {
+    const order = data.orders.find((savedOrder) => savedOrder.id === data.activeOrderId)
+    if (!order || order.orderType !== 'Dine-in' || order.status === 'paid' || order.status === 'cancelled') return
+    if (targetTable === order.table || activeTableOrders.has(targetTable)) {
+      notify('Table unavailable', 'Choose a different free table for this order.')
+      return
+    }
+    const hall = data.tableHalls[targetTable] ?? data.halls[0] ?? 'Main Hall'
+    const previousLocation = formatOrderLocation(order)
+    if (!window.confirm(`Move ${order.number} from ${previousLocation} to ${hall} · ${targetTable}?`)) return
+
+    const movedOrder = { ...order, table: targetTable, hall, updatedAt: new Date().toISOString() }
+    updateData((current) => ({
+      ...current,
+      selectedTable: targetTable,
+      orders: current.orders.map((savedOrder) => savedOrder.id === order.id
+        ? movedOrder
+        : savedOrder),
+    }))
+    setSelectedHall(hall)
+    notify('Table changed', `${order.number} is now at ${hall} · ${targetTable}.`)
+    printKitchenTicket({
+      ...movedOrder,
+      items: [],
+      kitchenUpdate: true,
+      kitchenNotice: 'table-moved',
+      previousTable: previousLocation,
+    })
+  }
+
   const cancelActiveOrder = () => {
     const existing = data.orders.find((order) => order.id === data.activeOrderId)
     if (!existing || existing.status === 'paid' || existing.status === 'cancelled') return
-    if (!window.confirm(`Cancel ${existing.number}? This will release the table and restore its recipe stock.`)) return
+    const stockNote = existing.status === 'billed'
+      ? ' Ingredients already sent to the kitchen will remain deducted from stock.'
+      : ' This will release the table and restore its recipe stock.'
+    if (!window.confirm(`Cancel ${existing.number}?${stockNote}`)) return
     const cancelled = { ...existing, status: 'cancelled' as const, updatedAt: new Date().toISOString() }
     if (!saveOrder(cancelled, true)) return
     notify('Order cancelled', `${existing.number} · ${existing.table}`)
@@ -1311,6 +1403,10 @@ function App() {
     }
     if (order.status === 'cancelled') {
       notify('Order cancelled', `${order.number} is cancelled and cannot be billed.`)
+      return
+    }
+    if (editingBillOrderId && editingBillOrderId === data.activeOrderId && data.activeOrderId !== order.id) {
+      notify('Bill edits not saved', 'Confirm the revised bill or cancel bill edits before opening another order.')
       return
     }
     if (data.cart.length && data.activeOrderId !== order.id) {
@@ -1340,9 +1436,10 @@ function App() {
       discount: order.discount,
       taxRate: order.taxRate ?? 0,
     }))
+    setEditingBillOrderId(null)
     setScreen('pos')
     setMobileCartOpen(true)
-    notify('Order opened', `${order.number} · ${order.table}`)
+    notify('Order opened', `${order.number} · ${formatOrderLocation(order)}`)
   }
 
   const addTableByName = (name: string) => {
@@ -1356,9 +1453,43 @@ function App() {
       return false
     }
 
-    updateData((current) => ({ ...current, tables: [...current.tables, tableName] }))
-    notify('Table added', `${tableName} is ready for orders.`)
+    const hall = data.halls[0] ?? 'Main Hall'
+    updateData((current) => ({
+      ...current,
+      tables: [...current.tables, tableName],
+      tableHalls: { ...current.tableHalls, [tableName]: hall },
+    }))
+    notify('Table added', `${tableName} is ready for orders in ${hall}.`)
     return true
+  }
+
+  const addHallByName = (name: string) => {
+    const hallName = name.trim()
+    if (!hallName) {
+      notify('Hall name required', 'Enter a name for the new hall.')
+      return false
+    }
+    if (data.halls.some((hall) => hall.toLocaleLowerCase() === hallName.toLocaleLowerCase())) {
+      notify('Hall already exists', 'Choose a name that is not already in use.')
+      return false
+    }
+    updateData((current) => ({ ...current, halls: [...current.halls, hallName] }))
+    notify('Hall added', `${hallName} is ready for table assignment.`)
+    return true
+  }
+
+  const assignTableHall = (tableName: string, hallName: string) => {
+    if (!data.halls.includes(hallName)) return
+    updateData((current) => ({
+      ...current,
+      tableHalls: { ...current.tableHalls, [tableName]: hallName },
+      orders: current.orders.map((order) => order.orderType === 'Dine-in' &&
+        order.table === tableName &&
+        order.status !== 'paid' &&
+        order.status !== 'cancelled'
+        ? { ...order, hall: hallName }
+        : order),
+    }))
   }
 
   const removeTableByName = (tableName: string) => {
@@ -1370,6 +1501,7 @@ function App() {
     updateData((current) => ({
       ...current,
       tables: current.tables.filter((table) => table !== tableName),
+      tableHalls: Object.fromEntries(Object.entries(current.tableHalls).filter(([table]) => table !== tableName)),
       selectedTable: current.selectedTable === tableName ? current.tables.find((table) => table !== tableName) ?? '' : current.selectedTable,
     }))
     notify('Table removed', `${tableName} is no longer available for new orders.`)
@@ -1396,6 +1528,11 @@ function App() {
       data.selectedTable === table
     if (isCurrentDraft) {
       setScreen('pos')
+      return
+    }
+
+    if (editingBillOrderId && editingBillOrderId === data.activeOrderId) {
+      notify('Bill edits not saved', 'Confirm the revised bill or cancel bill edits before switching orders.')
       return
     }
 
@@ -1888,7 +2025,7 @@ function App() {
               if (canViewScreen('pos')) openOrder(order)
               else {
                 setScreen('reports')
-                notify('Order recorded', `${order.number} · ${order.table} · ${order.status}. Open Reports for the full order history.`)
+                notify('Order recorded', `${order.number} · ${formatOrderLocation(order)} · ${order.status}. Open Reports for the full order history.`)
               }
             }}
             canCreateOrders={canViewScreen('pos')}
@@ -1947,6 +2084,7 @@ function App() {
             menu={data.menu}
             closings={data.closings}
             creditDebit={data.creditDebit}
+            restaurantName={data.settings.restaurantName}
             now={now}
             onOpenOrder={(order) => {
               if (order.status === 'paid') {
@@ -1956,6 +2094,11 @@ function App() {
               } else {
                 notify('Unpaid order', `${order.number} needs a cashier to open and collect payment.`)
               }
+            }}
+            onPrintOrderCopy={(order) => {
+              setPrintOrder(order)
+              setPrintMode('receipt')
+              setBillCopy(true)
             }}
           />
         ) : screen === 'closing' ? (
@@ -1988,6 +2131,10 @@ function App() {
             onChangeOwnPassword={handleChangeOwnPassword}
             onAddTable={addTableByName}
             onRemoveTable={removeTableByName}
+            halls={data.halls}
+            tableHalls={data.tableHalls}
+            onAddHall={addHallByName}
+            onAssignTableHall={assignTableHall}
             onSyncSettingsChange={setSyncSettings}
             onSupabaseSignIn={connectSupabase}
             onSupabaseSignOut={disconnectSupabase}
@@ -2015,11 +2162,11 @@ function App() {
                   {unpaidOrders.map((order) => (
                     <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
                       <span>
-                        <strong>{order.number} · {order.orderType === 'Dine-in' ? order.table : order.orderType}</strong>
+                        <strong>{order.number} · {order.orderType === 'Dine-in' ? formatOrderLocation(order) : order.orderType}</strong>
                         <small>{order.orderType === 'Delivery'
                           ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
                           : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}
-                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Owner discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
+                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
                       </span>
                       <strong>{formatCurrency(order.total)}</strong>
                     </button>
@@ -2062,6 +2209,16 @@ function App() {
                   })}
                 </div>
               </div>
+              <div className="hall-filter" role="group" aria-label="Filter tables by hall">
+                {['All halls', ...data.halls].map((hall) => (
+                  <button
+                    key={hall}
+                    type="button"
+                    className={selectedHall === hall ? 'selected' : ''}
+                    onClick={() => setSelectedHall(hall)}
+                  >{hall}</button>
+                ))}
+              </div>
               {showAddTable && loggedInUser.role === 'cashier' && (
                 <form className="add-table-form" onSubmit={addTable}>
                   <label>
@@ -2085,7 +2242,8 @@ function App() {
                 </form>
               )}
               <div className="table-service-grid">
-                {data.tables.map((table, index) => {
+                {visibleHallTables.map((table) => {
+                  const index = data.tables.indexOf(table)
                   const order = activeTableOrders.get(table)
                   const tableOrderCount = data.orders.filter((entry) =>
                     entry.orderType === 'Dine-in' &&
@@ -2112,6 +2270,7 @@ function App() {
                           </span>
                         </span>
                         <strong>{table}</strong>
+                        <span className="service-table-hall">{data.tableHalls[table] ?? data.halls[0] ?? 'Main Hall'}</span>
                         {order ? (
                           <>
                             <span className="service-table-order">Latest · {order.number} · {order.status}</span>
@@ -2149,7 +2308,7 @@ function App() {
                         <small>{order.orderType === 'Delivery'
                           ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
                           : `${order.items.length} dishes · ${order.status}`}
-                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Owner discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
+                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
                       </span>
                       <span className="unpaid-order-amount">
                         <strong>{formatCurrency(order.total)}</strong>
@@ -2278,8 +2437,18 @@ function App() {
                 {data.orderType === 'Dine-in' && (
                   <section className="pos-table-picker" aria-label="Select a table">
                     <span className="field-label">SELECT TABLE · REQUIRED</span>
+                    <div className="hall-filter compact" role="group" aria-label="Filter tables by hall">
+                      {['All halls', ...data.halls].map((hall) => (
+                        <button
+                          key={hall}
+                          type="button"
+                          className={selectedHall === hall ? 'selected' : ''}
+                          onClick={() => setSelectedHall(hall)}
+                        >{hall}</button>
+                      ))}
+                    </div>
                     <div className="pos-table-list">
-                      {data.tables.map((table) => {
+                      {visibleHallTables.map((table) => {
                         const tableOrder = activeTableOrders.get(table)
                         const tableOrderCount = data.orders.filter((entry) =>
                           entry.orderType === 'Dine-in' &&
@@ -2347,6 +2516,20 @@ function App() {
                     <span>{data.orderType === 'Delivery' ? 'Home delivery' : 'Takeaway counter'}</span>
                     <Check size={15} />
                   </div>
+                )}
+
+                {data.orderType === 'Dine-in' && data.activeOrderId && (
+                  <label className="move-table-field">
+                    <span>Move this order to a free table</span>
+                    <select value="" onChange={(event) => {
+                      if (event.target.value) moveActiveOrderToTable(event.target.value)
+                    }}>
+                      <option value="">Current: {activeOrder?.hall ?? data.tableHalls[data.selectedTable] ?? 'Main Hall'} · {data.selectedTable}</option>
+                      {data.tables.filter((table) => table !== data.selectedTable && !activeTableOrders.has(table)).map((table) => (
+                        <option key={table} value={table}>{data.tableHalls[table] ?? data.halls[0] ?? 'Main Hall'} · {table}</option>
+                      ))}
+                    </select>
+                  </label>
                 )}
 
                 {data.orderType === 'Delivery' && (
@@ -2479,9 +2662,59 @@ function App() {
                   <div className="total-row"><span>Subtotal</span><strong>{formatCurrency(displayedSubtotal)}</strong></div>
                   {discount > 0 && (
                     <div className="total-row discount-row">
-                      <span>Owner discount{activeOrder?.subtotal ? ` · ${(discount / activeOrder.subtotal * 100).toFixed(2)}%` : ''}</span>
+                      <span>Discount{displayedSubtotal ? ` · ${(discount / displayedSubtotal * 100).toFixed(2)}%` : ''}</span>
                       <strong>− {formatCurrency(discount)}</strong>
                     </div>
+                  )}
+                  {loggedInUser.role !== 'waiter' && (
+                    <label className="discount-field">
+                      <span>Discount amount (Rs)</span>
+                      <span className="discount-input-wrap">
+                        <input
+                          type="number"
+                          min="0"
+                          max={cartSubtotal}
+                          step="0.01"
+                          value={billFinalized ? discount : data.discount || ''}
+                          placeholder="0"
+                          disabled={billFinalized}
+                          aria-label="Discount amount"
+                          onChange={(event) => {
+                            const amount = Number(event.target.value)
+                            updateData((current) => ({
+                              ...current,
+                              discount: Number.isFinite(amount) ? Math.min(cartSubtotal, Math.max(0, amount)) : 0,
+                            }))
+                          }}
+                        />
+                      </span>
+                    </label>
+                  )}
+                  {loggedInUser.role !== 'waiter' && (
+                    <label className="discount-field">
+                      <span>Discount (%)</span>
+                      <span className="discount-input-wrap">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          value={cartSubtotal ? (discount / cartSubtotal * 100).toFixed(2) : ''}
+                          placeholder="0"
+                          disabled={billFinalized}
+                          aria-label="Discount percentage"
+                          onChange={(event) => {
+                            const percent = Number(event.target.value)
+                            updateData((current) => ({
+                              ...current,
+                              discount: Number.isFinite(percent)
+                                ? Math.round(cartSubtotal * Math.min(100, Math.max(0, percent))) / 100
+                                : 0,
+                            }))
+                          }}
+                        />
+                      </span>
+                    </label>
                   )}
                   {loggedInUser.role !== 'waiter' && (
                     <label className="discount-field">
@@ -2541,19 +2774,39 @@ function App() {
                     className="kot-button"
                     type="button"
                     onClick={sendOrderToKitchen}
-                    disabled={cartCount === 0 || billFinalized || activeOrder?.status === 'billed'}
+                    disabled={cartCount === 0 || billFinalized}
                   >
                     <ChefHat size={16} /> Send KOT to kitchen
                   </button>}
                   {loggedInUser.role === 'cashier' && !billFinalized && <button className="bill-button" type="button" onClick={generateBill} disabled={cartCount === 0 || !data.activeOrderId} title={!data.activeOrderId ? 'Send the order to the kitchen first' : 'Generate and print the bill'}>
                     <span>{data.activeOrderId ? 'Generate bill' : 'Send order first'}</span><span>{formatCurrency(cartTotal)} <ArrowUpRight size={15} /></span>
                   </button>}
+                  {loggedInUser.role === 'cashier' && activeOrder?.status === 'billed' && !billFinalized && (
+                    <button className="new-order-button" type="button" onClick={() => {
+                      setPrintOrder(activeOrder)
+                      setPrintMode('receipt')
+                      setBillCopy(true)
+                    }}>
+                      <Printer size={15} /> Print bill copy
+                    </button>
+                  )}
+                  {loggedInUser.role === 'cashier' && activeOrder?.status === 'billed' && billFinalized && (
+                    <button className="new-order-button" type="button" onClick={() => setEditingBillOrderId(activeOrder.id)}>
+                      Edit unpaid bill
+                    </button>
+                  )}
+                  {loggedInUser.role === 'cashier' && activeOrder?.status === 'billed' && !billFinalized && (
+                    <button className="new-order-button" type="button" onClick={() => openOrder(activeOrder)}>
+                      Cancel bill edits
+                    </button>
+                  )}
                   {loggedInUser.role === 'cashier' && data.activeOrderId && (
-                    <button className="bill-button" type="button" onClick={markOrderPaid}>
+                    <button className="bill-button" type="button" onClick={markOrderPaid} disabled={activeOrder?.status !== 'billed' || editingBillOrderId === activeOrder?.id}>
                       <span>Mark paid · {paymentMethod}</span><span>{formatCurrency(cartTotal)} <Check size={15} /></span>
                     </button>
                   )}
-                  {loggedInUser.role === 'cashier' && data.activeOrderId && activeOrder?.status !== 'billed' && (
+                  {loggedInUser.role === 'cashier' && data.activeOrderId &&
+                    (activeOrder?.status !== 'billed' || editingBillOrderId === activeOrder.id) && (
                     <button className="new-order-button cancel-order-button" type="button" onClick={cancelActiveOrder}>Cancel this order</button>
                   )}
                   {(data.cart.length > 0 || data.activeOrderId) && (
@@ -2677,10 +2930,12 @@ function App() {
             <header className="print-preview-header">
               <div>
                 <span>PRINT CONFIRMATION</span>
-                <h2 id="print-preview-title">{printMode === 'kot' ? 'Kitchen order ticket' : 'Customer bill'}</h2>
+                <h2 id="print-preview-title">{printMode === 'kot' ? 'Kitchen order ticket' : billCopy ? 'Customer bill · copy' : 'Customer bill'}</h2>
                 <p>{pendingBillOrder
                   ? 'Review the complete bill before locking it. Cancel leaves the order unchanged.'
-                  : 'Review the complete document. The next screen lets you print, save as PDF, or cancel.'}</p>
+                  : billCopy
+                    ? 'This is a copy of the same bill; it will not create another order or payment.'
+                    : 'Review the complete document. The next screen lets you print, save as PDF, or cancel.'}</p>
               </div>
               <button type="button" className="mobile-cart-close" onClick={cancelPrintPreview} aria-label="Close print preview">
                 <X size={18} />
@@ -2691,6 +2946,7 @@ function App() {
                 <ReceiptDocument
                   order={printOrder}
                   mode={printMode}
+                  isCopy={billCopy}
                   settings={data.settings}
                   thankYouMessage={data.thankYouMessage}
                 />
@@ -2712,11 +2968,13 @@ function App() {
 function ReceiptDocument({
   order,
   mode,
+  isCopy,
   settings,
   thankYouMessage,
 }: {
   order: Order
   mode: Exclude<PrintMode, null>
+  isCopy: boolean
   settings: RestaurantSettings
   thankYouMessage: string
 }) {
@@ -2725,10 +2983,17 @@ function ReceiptDocument({
   return (
     <section className={`print-document receipt-${settings.printerSize} ${mode}`} aria-label={isKitchenTicket ? 'Kitchen order ticket' : 'Customer receipt'}>
       <div className="print-brand">{settings.restaurantName.toUpperCase()}</div>
-      <div className="print-subtitle">{isKitchenTicket ? 'KITCHEN ORDER TICKET' : 'CUSTOMER RECEIPT'}</div>
+      <div className="print-subtitle">{isKitchenTicket
+        ? order.kitchenNotice === 'table-moved'
+          ? 'TABLE CHANGE NOTICE'
+          : order.kitchenUpdate ? 'KITCHEN ORDER TICKET · ADDITIONAL ITEMS' : 'KITCHEN ORDER TICKET'
+        : isCopy ? 'CUSTOMER RECEIPT · COPY' : 'CUSTOMER RECEIPT'}</div>
       <div className="print-rule" />
       <div className="print-meta"><span>Order {order.number}</span><span>{formatTime(order.createdAt)}</span></div>
-      <div className="print-meta"><span>{order.orderType}</span><span>{order.table}</span></div>
+      <div className="print-meta"><span>{order.orderType}</span><span>{formatOrderLocation(order)}</span></div>
+      {isKitchenTicket && order.kitchenNotice === 'table-moved' && order.previousTable && (
+        <div className="print-meta"><strong>Moved from</strong><span>{order.previousTable}</span></div>
+      )}
       {order.orderType === 'Delivery' && (
         <>
           {order.customerName && <div className="print-meta"><span>Customer</span><span>{order.customerName}</span></div>}
@@ -2743,9 +3008,12 @@ function ReceiptDocument({
             <span>{item.quantity} × {item.name}</span>
             {!isKitchenTicket && <span>{formatCurrency(item.price * item.quantity)}</span>}
           </div>
+          {isKitchenTicket && item.platterContents?.some((component) => component.quantity > 0) && (
+            <div className="print-component-heading">PLATTER CONTENTS</div>
+          )}
           {item.platterContents?.filter((component) => component.quantity > 0).map((component) => (
-            <div className="print-component-line" key={component.id}>
-              <span>{component.quantity} × {component.name}</span>
+            <div className={`print-component-line ${isKitchenTicket ? 'kitchen-component-line' : ''}`} key={component.id}>
+              <span>{isKitchenTicket ? `- ${component.quantity} × ${component.name}` : `${component.quantity} × ${component.name}`}</span>
               {!isKitchenTicket && getPlatterComponentSurcharge(component) > 0 && (
                 <span>+{formatCurrency(getPlatterComponentSurcharge(component))}</span>
               )}
@@ -2865,7 +3133,7 @@ function KitchenDisplay({
               <div className="kitchen-card-top">
                 <div>
                   <small>{order.number}</small>
-                  <strong>{order.table}</strong>
+                  <strong>{formatOrderLocation(order)}</strong>
                 </div>
                 <span>{order.status}</span>
               </div>
@@ -4055,16 +4323,20 @@ function ReportsPanel({
   menu,
   closings,
   creditDebit,
+  restaurantName,
   now,
   onOpenOrder,
+  onPrintOrderCopy,
 }: {
   orders: Order[]
   expenses: Expense[]
   menu: MenuItem[]
   closings: DailyClosing[]
   creditDebit: CreditDebitEntry[]
+  restaurantName: string
   now: Date
   onOpenOrder: (order: Order) => void
+  onPrintOrderCopy: (order: Order) => void
 }) {
   const [selectedDate, setSelectedDate] = useState(localDateKey(now))
   const [selectedClosing, setSelectedClosing] = useState<DailyClosing | null>(null)
@@ -4217,16 +4489,22 @@ function ReportsPanel({
         <h2>{periodLabel} order details · {periodOrders.length} orders</h2>
         <div className="recent-table-wrap">
           {periodOrders.length ? <table className="recent-table">
-            <thead><tr><th>ORDER / TIME</th><th>TABLE / TYPE</th><th>ITEMS</th><th>DISCOUNT</th><th>STATUS</th><th>PAYMENT</th><th>TOTAL</th></tr></thead>
+            <thead><tr><th>ORDER / TIME</th><th>TABLE / TYPE</th><th>ITEMS</th><th>DISCOUNT</th><th>STATUS</th><th>PAYMENT</th><th>TOTAL</th><th>PRINT</th></tr></thead>
             <tbody>{periodOrders.map((order) => (
               <tr key={order.id} className="order-row-clickable" onClick={() => onOpenOrder(order)}>
                 <td><strong className="order-number">{order.number}</strong><br /><small>Order {formatTime(order.createdAt)}{order.paidAt ? ` · Paid ${formatTime(order.paidAt)}` : ''}</small></td>
-                <td>{order.table} · {order.orderType}</td>
+                <td>{formatOrderLocation(order)} · {order.orderType}</td>
                 <td className="recent-items">{order.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')}</td>
                 <td>{formatCurrency(order.discount)}</td>
                 <td><span className={`status-pill ${order.status === 'paid' ? 'paid' : order.status === 'cancelled' ? 'cancelled' : 'unpaid'}`}>{order.status}</span></td>
                 <td>{order.paymentMethod === 'Account' || order.paymentMethod === 'Card' ? 'Bank' : order.paymentMethod ?? '—'}</td>
                 <td><strong>{formatCurrency(order.total)}</strong></td>
+                <td>{(order.status === 'billed' || order.status === 'paid') && (
+                  <button type="button" className="report-print-copy" onClick={(event) => {
+                    event.stopPropagation()
+                    onPrintOrderCopy(order)
+                  }}><Printer size={13} /> Copy</button>
+                )}</td>
               </tr>
             ))}</tbody>
           </table> : <div className="empty-box">No orders on {selectedDate}.</div>}
@@ -4350,6 +4628,7 @@ function ReportsPanel({
           <section className="archive-report-preview" role="dialog" aria-modal="true" aria-labelledby="archive-report-title">
             <header className="archive-report-heading">
               <div>
+                <strong className="archive-report-print-brand">{restaurantName}</strong>
                 <span>FULL PERIOD REPORT</span>
                 <h2 id="archive-report-title">{selectedArchiveReport.label}</h2>
                 <p>{selectedArchiveReport.closingCount} saved daily closings · {selectedArchiveReport.orderCount} orders</p>
@@ -4433,6 +4712,7 @@ function ReportsPanel({
       )}
       {printPreview && (
         <section className="report-print-summary">
+          <div className="report-print-brand">{restaurantName}</div>
           <h1>{printPreview.title}</h1>
           <p>{printPreview.subtitle}</p>
           <table>
@@ -4461,6 +4741,10 @@ function SettingsPanel({
   onChangeOwnPassword,
   onAddTable,
   onRemoveTable,
+  halls,
+  tableHalls,
+  onAddHall,
+  onAssignTableHall,
   onSyncSettingsChange,
   onSupabaseSignIn,
   onSupabaseSignOut,
@@ -4481,6 +4765,10 @@ function SettingsPanel({
   onChangeOwnPassword: (currentPassword: string, nextPassword: string) => boolean
   onAddTable: (tableName: string) => boolean
   onRemoveTable: (tableName: string) => void
+  halls: string[]
+  tableHalls: Record<string, string>
+  onAddHall: (hallName: string) => boolean
+  onAssignTableHall: (tableName: string, hallName: string) => void
   onSyncSettingsChange: (settings: SyncSettings) => void
   onSupabaseSignIn: (email: string, password: string) => Promise<void>
   onSupabaseSignOut: () => Promise<void>
@@ -4494,6 +4782,7 @@ function SettingsPanel({
     displayName: '',
   })
   const [newTableName, setNewTableName] = useState('')
+  const [newHallName, setNewHallName] = useState('')
   const [settingsDraft, setSettingsDraft] = useState(settings)
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [settingsError, setSettingsError] = useState('')
@@ -4605,11 +4894,36 @@ function SettingsPanel({
             </label>
             <button className="primary-button" type="submit"><Plus size={15} /> Add table</button>
           </form>
+          <form
+            className="add-table-form add-hall-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (onAddHall(newHallName)) setNewHallName('')
+            }}
+          >
+            <label>
+              <span>New hall name</span>
+              <input
+                maxLength={40}
+                value={newHallName}
+                onChange={(event) => setNewHallName(event.target.value)}
+                placeholder={`Hall ${halls.length + 1}`}
+              />
+            </label>
+            <button className="secondary-button" type="submit"><Plus size={15} /> Add hall</button>
+          </form>
           <div className="table-settings-list">
             {tables.map((table, index) => (
               <span className="table-settings-chip" key={table}>
                 <small>{String(index + 1).padStart(2, '0')}</small>
                 {table}
+                <select
+                  aria-label={`Hall for ${table}`}
+                  value={tableHalls[table] ?? halls[0] ?? 'Main Hall'}
+                  onChange={(event) => onAssignTableHall(table, event.target.value)}
+                >
+                  {halls.map((hall) => <option key={hall} value={hall}>{hall}</option>)}
+                </select>
                 <button type="button" className="chip danger" onClick={() => onRemoveTable(table)} aria-label={`Remove ${table}`}>Remove</button>
               </span>
             ))}
@@ -5334,7 +5648,7 @@ function Dashboard({
                 {recentOrders.map((order) => (
                   <tr key={order.id} onClick={() => isOwner ? openOrderReview(order) : onOpenOrder(order)} className="order-row-clickable">
                     <td><strong className="order-number">{order.number}</strong></td>
-                    <td><span className="table-pill">{order.table}</span></td>
+                    <td><span className="table-pill">{formatOrderLocation(order)}</span></td>
                     <td className="recent-items">{order.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')}</td>
                     <td>
                       <strong>{formatCurrency(order.total)}</strong>

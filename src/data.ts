@@ -82,6 +82,7 @@ export type Order = {
   number: string
   orderType: 'Dine-in' | 'Takeaway' | 'Delivery'
   table: string
+  hall?: string
   items: Array<{
     lineId?: string
     menuItemId: string
@@ -107,6 +108,10 @@ export type Order = {
   shift?: RestaurantSettings['shift']
   submittedBy?: string
   submittedByRole?: 'owner' | 'cashier' | 'waiter' | 'kitchen'
+  kitchenSentItems?: Array<{ lineId: string; quantity: number; contents: string }>
+  kitchenUpdate?: boolean
+  kitchenNotice?: 'table-moved'
+  previousTable?: string
   createdAt: string
   paidAt?: string
   updatedAt: string
@@ -188,6 +193,8 @@ export type RestaurantData = {
   menu: MenuItem[]
   orders: Order[]
   tables: string[]
+  halls: string[]
+  tableHalls: Record<string, string>
   closings: DailyClosing[]
   cart: CartEntry[]
   orderType: Order['orderType']
@@ -216,6 +223,8 @@ export const defaultExpenses: Expense[] = []
 
 export const initialRestaurantData: RestaurantData = {
   tables: [],
+  halls: ['Main Hall'],
+  tableHalls: {},
   menu: menuCatalog,
   orders: [],
   closings: [],

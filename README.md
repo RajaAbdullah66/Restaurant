@@ -46,12 +46,15 @@ Never put a Supabase `service_role` or secret key in this app. The publishable/a
 - Only owner and cashier accounts are enabled. Cashiers select a dine-in table before ordering, or choose takeaway/delivery without a table.
 - Selecting a platter opens its default contents. The cashier can remove items, swap them, set the unspecified naan quantity on platters #3/#4, or add extra menu items. Equal/lower-priced swaps keep the platter price; upgrades add the price difference and extras are charged at their menu price. Customized contents appear on kitchen tickets and receipts.
 - Delivery orders require the customer's name, phone number, and address. These details are saved with the order, shown on the kitchen display, and printed on the customer receipt.
-- Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order to the kitchen display. Sending an order does not print; only **Generate bill & print** prints a customer receipt.
+- Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order to the kitchen display. Sending prints a kitchen ticket; only **Generate bill & print** prints a customer receipt.
+- The POS category and search controls stay visible while scrolling through the menu. Adding items to an order already sent to the kitchen prints only newly added quantities; unchanged items are not repeated on the KOT.
+- Cashiers can move an unpaid dine-in order to another free table. Tables can be assigned to configurable halls in Settings, and a table move prints a kitchen notice with the new location.
 - **Generate bill & print** saves the final prices, discount, and optional tax percentage and locks them. After payment is received, the cashier selects Cash, Easypaisa, or Bank and presses **Mark paid**. Only paid orders are included in revenue and payment reports.
+- Before payment, a cashier can edit a generated unpaid bill, remove items, apply an amount or percentage discount, and print the revised bill before marking it paid. Removed items remain deducted from stock because the kitchen may already have prepared them. Existing generated or paid bills can be printed again as copies without creating a new order or payment.
 - Recent and report order rows are clickable. Paid orders show an “Already paid” notice; only **Generate bill & print** prints a customer receipt. Unpaid orders open in the POS with a **Mark paid** action.
 - Takeaway and delivery buttons show their unpaid order lists. Dine-in orders remain available from their reserved table until paid or cancelled.
 - A table is released only after its order is paid or cancelled. Cashiers can add tables in Settings; tables with active orders are protected and past orders remain in history.
-- Closing asks for confirmation and shows today’s paid order count, sales, cash, Easypaisa, bank, submitted cash, and remaining cash before saving and printing the daily report. Saved reports can be opened and printed from Reports.
+- Closing asks for confirmation and shows today’s paid order count, sales, cash, Easypaisa, bank, submitted cash, and remaining cash before saving the daily closing. Saved daily reports can be opened and printed from Reports; weekly and monthly archive reports have a full-period preview and print/PDF action.
 - Cancelling an unpaid order restores the exact recipe stock consumed by that order. Reprinting an unchanged ticket does not deduct stock again.
 
 ## Menu, inventory, and reports

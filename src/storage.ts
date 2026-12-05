@@ -70,9 +70,13 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
       ? defaultRestaurantSettings.restaurantName
       : savedData.settings?.restaurantName ?? defaultRestaurantSettings.restaurantName,
   }
+  const halls = savedData.halls?.length ? savedData.halls : initialRestaurantData.halls
+  const tableHalls = savedData.tableHalls ?? initialRestaurantData.tableHalls
   const restaurantData = {
     ...initialRestaurantData,
     ...savedData,
+    halls,
+    tableHalls,
     deliveryDetails: savedData.deliveryDetails ?? initialRestaurantData.deliveryDetails,
     taxRate: savedData.taxRate ?? initialRestaurantData.taxRate,
     tables: savedData.tables ?? initialRestaurantData.tables,
@@ -86,6 +90,9 @@ export async function loadRestaurantData(): Promise<RestaurantData> {
     })),
     orders: pruneCompletedOrdersOlderThanOneWeek((savedData.orders ?? []).map((order) => ({
       ...order,
+      ...(order.orderType === 'Dine-in'
+        ? { hall: order.hall ?? tableHalls[order.table] ?? halls[0] ?? 'Main Hall' }
+        : {}),
       shift: order.shift ?? settings.shift,
     }))),
     settings,
