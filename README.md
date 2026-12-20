@@ -22,7 +22,7 @@ The app remains usable when offline. IndexedDB and local storage remain the loca
 
 ## Supabase cloud sync
 
-The app can use Supabase as its shared snapshot server so the desktop app and mobile PWA can sync over different internet connections. The local PC server remains available as the default option. Supabase stores one versioned JSON snapshot containing restaurant data and inventory; each device continues to keep its own offline working copy. Updates are polled every 30 seconds, and simultaneous edits are surfaced as a conflict instead of silently overwriting one another.
+The app can use Supabase as its shared snapshot server so the desktop app and mobile PWA can sync over different internet connections. The local PC server remains available as the default option. Supabase stores one versioned JSON snapshot containing restaurant data and inventory; each device continues to keep its own offline working copy. While the app is open and signed in to Supabase, updates are checked every 30 seconds and when the app regains internet or focus. Keep the restaurant PC app running for unattended sync; closing the app stops its sync worker. The restaurant's local Owner login is separate from Supabase sign-in, which must be connected once on each device. Simultaneous edits are surfaced as a conflict instead of silently overwriting one another.
 
 1. Create a Supabase project and open its SQL Editor.
 2. Run [`supabase/schema.sql`](./supabase/schema.sql) to create the snapshot and membership tables with Row Level Security (RLS).
@@ -47,6 +47,9 @@ Never put a Supabase `service_role` or secret key in this app. The publishable/a
 - Selecting a platter opens its default contents. The cashier can remove items, swap them, set the unspecified naan quantity on platters #3/#4, or add extra menu items. Equal/lower-priced swaps keep the platter price; upgrades add the price difference and extras are charged at their menu price. Customized contents appear on kitchen tickets and receipts.
 - Delivery orders require the customer's name, phone number, and address. These details are saved with the order, shown on the kitchen display, and printed on the customer receipt.
 - Cashiers choose a menu category, add dishes, change quantities and prices, apply a discount, and send the order to the kitchen display. Sending prints a kitchen ticket; only **Generate bill & print** prints a customer receipt.
+- POS quantities can be entered to three decimal places (for example, 0.125 kabab); menu cards show the selected quantity and have direct plus/minus controls. Order-line buttons step by 0.125 for Mundi Kabab, 0.5 for half variants, and 1 for other items.
+- Unpaid orders are grouped by dine-in table, takeaway, and delivery. Unpaid orders from earlier dates remain available in Credit / Debit and can be opened in POS to generate or edit a bill and collect payment.
+- Expenses can be tagged daily or monthly. Each expense is counted on its recorded date for daily closing and appears once in its recorded calendar month; monthly expenses are not silently repeated on later dates.
 - The POS category and search controls stay visible while scrolling through the menu. Adding items to an order already sent to the kitchen prints only newly added quantities; unchanged items are not repeated on the KOT.
 - Cashiers can move an unpaid dine-in order to another free table. Tables can be assigned to configurable halls in Settings, and a table move prints a kitchen notice with the new location.
 - **Generate bill & print** saves the final prices, discount, and optional tax percentage and locks them. After payment is received, the cashier selects Cash, Easypaisa, or Bank and presses **Mark paid**. Only paid orders are included in revenue and payment reports.

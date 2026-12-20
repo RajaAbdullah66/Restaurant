@@ -25,7 +25,7 @@ function closing(date, totalSale, overrides = {}) {
   }
 }
 
-test('keeps seven recent days daily and groups older closings by calendar week', () => {
+test('keeps recent closings and provides weekly and monthly reports for current periods', () => {
   const archive = getClosingArchive([
     closing('2026-11-23', 100),
     closing('2026-11-24', 200),
@@ -49,14 +49,15 @@ test('keeps seven recent days daily and groups older closings by calendar week',
     '2026-11-26',
   ])
   assert.equal(archive.recentWeekRevenue, 4900)
-  assert.equal(archive.weekly.length, 1)
-  assert.equal(archive.weekly[0].totalSale, 2800)
-  assert.equal(archive.weekly[0].orderCount, 14)
-  assert.equal(archive.weekly[0].dailyClosings.length, 7)
-  assert.equal(archive.weekly[0].bestSeller?.quantity, 14)
+  assert.equal(archive.weekly.length, 2)
+  assert.equal(archive.weekly[0].totalSale, 2700)
+  assert.equal(archive.weekly[0].orderCount, 6)
+  assert.equal(archive.weekly[0].dailyClosings.length, 3)
+  assert.equal(archive.monthly.length, 2)
+  assert.equal(archive.monthly[0].label, 'December 2026')
 })
 
-test('moves 28-day-old closings into month-name summaries while preserving recent daily records', () => {
+test('groups closings by month immediately while preserving recent daily records', () => {
   const archive = getClosingArchive([
     closing('2026-10-01', 100),
     closing('2026-10-31', 300),
@@ -64,14 +65,17 @@ test('moves 28-day-old closings into month-name summaries while preserving recen
     closing('2026-11-30', 700),
   ], new Date(2026, 11, 2, 12))
 
-  assert.equal(archive.monthly.length, 1)
-  assert.equal(archive.monthly[0].label, 'October 2026')
-  assert.equal(archive.monthly[0].totalSale, 400)
+  assert.equal(archive.monthly.length, 2)
+  assert.equal(archive.monthly[1].label, 'October 2026')
+  assert.equal(archive.monthly[1].totalSale, 400)
+  assert.equal(archive.monthly[0].label, 'November 2026')
+  assert.equal(archive.monthly[0].totalSale, 1200)
   assert.equal(archive.recent[0].date, '2026-11-30')
   assert.equal(archive.recent[0].totalSale, 700)
-  assert.equal(archive.weekly.length, 1)
-  assert.equal(archive.weekly[0].totalSale, 800)
-  assert.equal(archive.weekly[0].dailyClosings.length, 2)
+  assert.equal(archive.weekly.length, 3)
+  const sharedWeek = archive.weekly.find((summary) => summary.id === '2026-10-26')
+  assert.equal(sharedWeek?.totalSale, 800)
+  assert.equal(sharedWeek?.dailyClosings.length, 2)
 })
 
 test('uses the latest saved closing when a date has duplicate shift records', () => {
@@ -95,4 +99,19 @@ test('keeps multiple same-day closings in recent history without double-counting
   assert.equal(archive.weekly.length, 1)
   assert.equal(archive.weekly[0].totalSale, 300)
   assert.equal(archive.weekly[0].dailyClosings.length, 1)
+})
+
+test('monthly expense is counted once on its entered date and once in its month report', () => {
+  const expenses = [
+    { id: 'rent', date: '2026-12-01T10:00:00.000Z', category: 'Rent', frequency: 'monthly', amount: 30000, note: '' },
+    { id: 'meat', date: '2026-12-02T10:00:00.000Z', category: 'Sabzi / Gosht', frequency: 'daily', amount: 5000, note: '' },
+  ]
+  const archive = getClosingArchive([
+    closing('2026-12-01', 100),
+    closing('2026-12-02', 200),
+  ], new Date(2026, 11, 2, 12), expenses)
+
+  assert.equal(archive.monthly[0].totalExpense, 35000)
+  assert.equal(archive.monthly[0].dailyClosings[0].totalExpense, 30000)
+  assert.equal(archive.monthly[0].dailyClosings[1].totalExpense, 5000)
 })

@@ -136,6 +136,7 @@ export type Expense = {
   id: string
   date: string
   category: ExpenseCategory
+  frequency?: 'daily' | 'monthly'
   title?: string
   amount: number
   note: string
