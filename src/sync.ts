@@ -121,6 +121,17 @@ export async function getSupabaseSession(settings: SyncSettings): Promise<Sessio
   return data.session
 }
 
+export function subscribeToSupabaseSession(
+  settings: SyncSettings,
+  onSessionChange: (session: Session | null) => void,
+) {
+  const client = getSupabaseClient(settings)
+  const { data } = client.auth.onAuthStateChange((_event, session) => {
+    onSessionChange(session)
+  })
+  return () => data.subscription.unsubscribe()
+}
+
 export async function signInToSupabase(settings: SyncSettings, email: string, password: string): Promise<Session> {
   const client = getSupabaseClient(settings)
   const { data, error } = await client.auth.signInWithPassword({ email: email.trim(), password })

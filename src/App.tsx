@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -48,9 +49,12 @@ import {
 import { clientDataResetKey, loadRestaurantData, prepareClientDataReset, saveRestaurantData } from './storage'
 import { getPlatterComponentSurcharge, getPlatterSurcharge } from './platterPricing'
 import { getClosingArchive, type ClosingPeriodSummary } from './closingSummaries'
+import { getExpenseFrequency, getExpensesForDate } from './expensePeriods'
+import { getPreviousDayUnpaidOrders } from './unpaidOrders'
 import { getCreditDebitSummary } from './creditDebit'
 import { calculateDiscountForCustomerTotal, calculateOrderTotal } from './orderPricing'
 import { getKitchenSentItems, getKitchenTicketUpdate } from './kitchenTickets'
+import { formatOrderQuantity, getMenuOrderQuantityStep, roundOrderQuantity, stepOrderQuantity } from './orderQuantity'
 import {
   getSyncFingerprint,
   createSyncPayload,
@@ -60,6 +64,7 @@ import {
   readServerSnapshot,
   signInToSupabase,
   signOutFromSupabase,
+  subscribeToSupabaseSession,
   SyncConflictError,
   type SyncPayload,
   type SyncSettings,
@@ -362,9 +367,22 @@ function App() {
     }
 
     let active = true
+    const unsubscribe = subscribeToSupabaseSession(syncSettings, (session) => {
+      if (!active) return
+      setSupabaseUserEmail(session?.user.email ?? '')
+      if (!session) {
+        setSyncStatus('idle')
+        setSyncMessage('Sign in to Supabase on this device once to enable automatic cloud sync.')
+      }
+    })
     getSupabaseSession(syncSettings)
       .then((session) => {
-        if (active) setSupabaseUserEmail(session?.user.email ?? '')
+        if (!active) return
+        setSupabaseUserEmail(session?.user.email ?? '')
+        if (!session) {
+          setSyncStatus('idle')
+          setSyncMessage('Sign in to Supabase on this device once to enable automatic cloud sync.')
+        }
       })
       .catch((error: unknown) => {
         console.error('Could not restore the Supabase session.', error)
@@ -376,8 +394,9 @@ function App() {
       })
     return () => {
       active = false
+      unsubscribe()
     }
-  }, [loading, syncSettings.provider, syncSettings.supabaseUrl, syncSettings.supabaseAnonKey])
+  }, [loading, syncSettings, syncSettings.provider, syncSettings.supabaseUrl, syncSettings.supabaseAnonKey])
 
   useEffect(() => {
     latestSyncPayload.current = createSyncPayload(data, inventory)
@@ -561,12 +580,18 @@ function App() {
     if (!localConfigured && !supabaseConfigured) return
     const initialSync = window.setTimeout(() => { void syncNow() }, 1200)
     const interval = window.setInterval(() => { void syncNow() }, 30_000)
-    const onOnline = () => { void syncNow() }
-    window.addEventListener('online', onOnline)
+    const syncWhenActive = () => {
+      if (document.visibilityState === 'visible') void syncNow()
+    }
+    window.addEventListener('online', syncWhenActive)
+    window.addEventListener('focus', syncWhenActive)
+    document.addEventListener('visibilitychange', syncWhenActive)
     return () => {
       window.clearTimeout(initialSync)
       window.clearInterval(interval)
-      window.removeEventListener('online', onOnline)
+      window.removeEventListener('online', syncWhenActive)
+      window.removeEventListener('focus', syncWhenActive)
+      document.removeEventListener('visibilitychange', syncWhenActive)
     }
   }, [loading, supabaseUserEmail, syncSettings, syncNow])
 
@@ -584,6 +609,9 @@ function App() {
     data.creditDebit,
     data.closings,
     data.settings,
+    data.tables,
+    data.halls,
+    data.tableHalls,
     data.thankYouMessage,
     inventory,
     loading,
@@ -658,8 +686,7 @@ function App() {
       order.items.reduce((itemSum, item) => itemSum + item.unitCost * item.quantity, 0),
     0,
   )
-  const todayExpenseTotal = data.expenses
-    .filter((expense) => localDateKey(new Date(expense.date)) === todayKey)
+  const todayExpenseTotal = getExpensesForDate(data.expenses, todayKey)
     .reduce((sum, expense) => sum + expense.amount, 0)
   const todayProfit = todayRevenue - todayCost - todayExpenseTotal
   const menuSelections = useMemo(() => data.menu.flatMap((item) => item.variants?.length
@@ -678,6 +705,9 @@ function App() {
     return sum + getCartEntryUnitPrice(entry, item) * entry.quantity
   }, 0)
   const activeOrder = data.orders.find((order) => order.id === data.activeOrderId)
+  const canCancelActiveOrder = loggedInUser?.role === 'cashier' &&
+    Boolean(data.activeOrderId) &&
+    (activeOrder?.status !== 'billed' || editingBillOrderId === activeOrder?.id)
   const unpaidOrders = useMemo(
     () => data.orders.filter((order) => order.status !== 'paid' && order.status !== 'cancelled'),
     [data.orders],
@@ -750,7 +780,7 @@ function App() {
     }
   }
 
-  const addItem = (item: MenuItem) => {
+  const addItem = (item: MenuItem, quantity = 1) => {
     if (billFinalized) return
     if (item.platterContents?.length) {
       setPlatterEditor({
@@ -777,10 +807,35 @@ function App() {
         cart: existing
           ? current.cart.map((entry) =>
               entry.menuItemId === item.id
-                ? { ...entry, quantity: entry.quantity + 1 }
+                ? { ...entry, quantity: roundOrderQuantity(entry.quantity + quantity) }
                 : entry,
             )
-          : [...current.cart, { menuItemId: item.id, quantity: 1 }],
+          : [...current.cart, { menuItemId: item.id, quantity: roundOrderQuantity(quantity) }],
+      }
+    })
+  }
+
+  const changeMenuCardQuantity = (item: MenuItem, direction: -1 | 1) => {
+    if (direction === 1) {
+      addItem(item)
+      return
+    }
+    updateData((current) => {
+      let index = -1
+      for (let cursor = current.cart.length - 1; cursor >= 0; cursor -= 1) {
+        if (current.cart[cursor].menuItemId === item.id) {
+          index = cursor
+          break
+        }
+      }
+      if (index < 0) return current
+      return {
+        ...current,
+        cart: current.cart
+          .map((entry, entryIndex) => entryIndex === index
+            ? { ...entry, quantity: stepOrderQuantity(entry.quantity, -1, 1) }
+            : entry)
+          .filter((entry) => entry.quantity > 0),
       }
     })
   }
@@ -808,14 +863,14 @@ function App() {
     setPlatterEditor(null)
   }
 
-  const changeQuantity = (itemId: string, delta: number) => {
+  const changeQuantity = (itemId: string, direction: -1 | 1, step: number) => {
     if (billFinalized) return
     updateData((current) => ({
       ...current,
       cart: current.cart
         .map((entry) =>
           (entry.lineId ?? entry.menuItemId) === itemId
-            ? { ...entry, quantity: Math.max(0, Math.round((entry.quantity + delta) * 100) / 100) }
+            ? { ...entry, quantity: stepOrderQuantity(entry.quantity, direction, step) }
             : entry,
         )
         .filter((entry) => entry.quantity > 0),
@@ -824,7 +879,8 @@ function App() {
 
   const setQuantity = (itemId: string, quantity: number) => {
     if (billFinalized || !Number.isFinite(quantity) || quantity <= 0) return
-    const roundedQuantity = Math.round(quantity * 100) / 100
+    const roundedQuantity = roundOrderQuantity(quantity)
+    if (roundedQuantity <= 0) return
     updateData((current) => ({
       ...current,
       cart: current.cart.map((entry) =>
@@ -2071,11 +2127,13 @@ function App() {
         ) : screen === 'accounts' ? (
           <CreditDebitPanel
             entries={data.creditDebit}
+            orders={data.orders}
             today={localDateKey(now)}
             onAdd={addCreditDebitEntry}
             onUpdate={updateCreditDebitEntry}
             onDelete={deleteCreditDebitEntry}
             onAddPayment={addCreditDebitPayment}
+            onOpenOrder={openOrder}
           />
         ) : screen === 'reports' ? (
           <ReportsPanel
@@ -2152,25 +2210,36 @@ function App() {
               <div className="service-time"><Clock3 size={15} /> {now.toLocaleTimeString('en-PK', { hour: 'numeric', minute: '2-digit' })}</div>
             </div>
 
-            <section className="pos-unpaid-top" aria-label="Unpaid orders">
+            <section className="pos-unpaid-top" aria-label="Unpaid orders grouped by order type">
               <div className="pos-unpaid-top-heading">
-                <h2>Unpaid orders</h2>
+                <h2>Unpaid bills · grouped by service</h2>
                 <span>{unpaidOrders.length}</span>
               </div>
               {unpaidOrders.length ? (
-                <div className="pos-unpaid-top-list">
-                  {unpaidOrders.map((order) => (
-                    <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
-                      <span>
-                        <strong>{order.number} · {order.orderType === 'Dine-in' ? formatOrderLocation(order) : order.orderType}</strong>
-                        <small>{order.orderType === 'Delivery'
-                          ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
-                          : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}
-                          {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
-                      </span>
-                      <strong>{formatCurrency(order.total)}</strong>
-                    </button>
-                  ))}
+                <div className="unpaid-order-groups">
+                  {(['Dine-in', 'Takeaway', 'Delivery'] as const).map((type) => {
+                    const ordersOfType = unpaidOrders.filter((order) => order.orderType === type)
+                    if (!ordersOfType.length) return null
+                    return (
+                      <section className="unpaid-order-group" key={type}>
+                        <h3>{type === 'Dine-in' ? 'Table orders' : `${type} orders`} · {ordersOfType.length}</h3>
+                        <div className="pos-unpaid-top-list">
+                          {ordersOfType.map((order) => (
+                            <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
+                              <span>
+                                <strong>{type === 'Dine-in' ? formatOrderLocation(order) : order.customerName || type}</strong>
+                                <small>{type === 'Delivery'
+                                  ? `${order.customerPhone ?? 'No phone'} · ${order.status} · ${formatTime(order.createdAt)}`
+                                  : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}
+                                  {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
+                              </span>
+                              <strong>{formatCurrency(order.total)}</strong>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )
+                  })}
                 </div>
               ) : <p className="empty-box">No unpaid orders.</p>}
             </section>
@@ -2260,7 +2329,7 @@ function App() {
                         className={`service-table-card ${tableStatus === 'free' ? 'free' : `occupied status-${tableStatus}`} ${isSelected ? 'selected' : ''}`}
                         onClick={() => selectTable(table)}
                         aria-label={order
-                          ? `${table}, ${tableOrderCount} active orders, latest ${order.number}, ${order.status}. Open latest order`
+                          ? `${table}, ${tableOrderCount} active orders, latest status ${order.status}. Open latest order`
                           : `${table}, free. Start new order`}
                       >
                         <span className="service-table-top">
@@ -2273,7 +2342,7 @@ function App() {
                         <span className="service-table-hall">{data.tableHalls[table] ?? data.halls[0] ?? 'Main Hall'}</span>
                         {order ? (
                           <>
-                            <span className="service-table-order">Latest · {order.number} · {order.status}</span>
+                            <span className="service-table-order">Latest · {order.status}</span>
                             <span className="service-table-total">{formatCurrency(order.total)}</span>
                             <small>{itemCount} items · unpaid</small>
                           </>
@@ -2304,10 +2373,10 @@ function App() {
                   ).map((order) => (
                     <button className="unpaid-order-row" key={order.id} type="button" onClick={() => openOrder(order)}>
                       <span>
-                        <strong>{order.number}</strong>
+                        <strong>{order.customerName || order.orderType}</strong>
                         <small>{order.orderType === 'Delivery'
-                          ? `${order.customerName ?? 'Delivery'} · ${order.customerPhone ?? 'No phone'} · ${order.status}`
-                          : `${order.items.length} dishes · ${order.status}`}
+                          ? `${order.customerPhone ?? 'No phone'} · ${order.status} · ${formatTime(order.createdAt)}`
+                          : `${order.items.length} dishes · ${order.status} · ${formatTime(order.createdAt)}`}
                           {order.discount > 0 && ` · Bill ${formatCurrency(getOrderTotalBeforeDiscount(order))} · Discount ${formatCurrency(order.discount)} · Due ${formatCurrency(order.total)}`}</small>
                       </span>
                       <span className="unpaid-order-amount">
@@ -2363,31 +2432,53 @@ function App() {
                       .filter((entry) => entry.menuItemId === item.id)
                       .reduce((sum, entry) => sum + entry.quantity, 0)
                     return (
-                      <button
+                      <article
                         key={item.id}
-                        type="button"
                         className={`menu-card menu-tone-${index % 6}`}
-                        onClick={() => addItem(item)}
-                        aria-label={`Add ${item.name}, ${formatCurrency(item.price)}`}
                       >
-                        <span className="menu-card-art">
-                          <img
-                            className="menu-food-image"
-                            src={getMenuFoodImage(item)}
-                            alt=""
-                            loading="lazy"
-                            decoding="async"
-                          />
-                          <span className="menu-emoji">{item.emoji}</span>
-                          {cartQuantity > 0 && <span className="item-quantity-badge">{cartQuantity}</span>}
-                          <span className="menu-add-badge"><Plus size={15} strokeWidth={2.5} /></span>
-                        </span>
-                        <span className="menu-card-copy">
-                          <span className="menu-category-label">{item.category}</span>
-                          <strong>{item.name}</strong>
-                          <span className="menu-price">{formatCurrency(item.price)}</span>
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          className="menu-card-select"
+                          onClick={() => addItem(item)}
+                          aria-label={`Add ${item.name}, ${formatCurrency(item.price)}`}
+                        >
+                          <span className="menu-card-art">
+                            <img
+                              className="menu-food-image"
+                              src={getMenuFoodImage(item)}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                            />
+                            <span className="menu-emoji">{item.emoji}</span>
+                            {cartQuantity > 0 && (
+                              <span
+                                className="item-quantity-badge"
+                                aria-label={`${formatOrderQuantity(cartQuantity)} ${item.name} selected`}
+                              >{formatOrderQuantity(cartQuantity)}</span>
+                            )}
+                          </span>
+                          <span className="menu-card-copy">
+                            <span className="menu-category-label">{item.category}</span>
+                            <strong>{item.name}</strong>
+                            <span className="menu-price">{formatCurrency(item.price)}</span>
+                          </span>
+                        </button>
+                        <div className="menu-card-stepper" aria-label={`Adjust ${item.name} quantity by one`}>
+                          <button
+                            type="button"
+                            disabled={cartQuantity <= 0}
+                            onClick={() => changeMenuCardQuantity(item, -1)}
+                            aria-label={`Remove one ${item.name}`}
+                          ><Minus size={13} /></button>
+                          <span>{formatOrderQuantity(cartQuantity)}</span>
+                          <button
+                            type="button"
+                            onClick={() => addItem(item)}
+                            aria-label={`Add one ${item.name}`}
+                          ><Plus size={13} /></button>
+                        </div>
+                      </article>
                     )
                   })}
                 </div>
@@ -2407,7 +2498,7 @@ function App() {
                     <div className="order-overline">YOUR ORDER</div>
                     <h2>{data.activeOrderId ? 'Continue order' : 'New order'}</h2>
                   </div>
-                  <div className="order-count">{cartCount} {cartCount === 1 ? 'item' : 'items'}</div>
+                  <div className="order-count">{formatOrderQuantity(cartCount)} {cartCount === 1 ? 'item' : 'items'}</div>
                   {cartCount > 0 && (
                     <button className="mobile-cart-close" type="button" onClick={() => setMobileCartOpen(false)} aria-label="Close order">
                       <X size={18} />
@@ -2463,7 +2554,7 @@ function App() {
                               onClick={() => selectTable(table)}
                             >
                               <span>{table}</span>
-                              <small>{tableOrder ? `${tableOrderCount} active · latest ${tableOrder.number}` : 'Free'}</small>
+                              <small>{tableOrder ? `${tableOrderCount} active · latest ${tableOrder.status}` : 'Free'}</small>
                             </button>
                             {tableOrderCount > 0 && (
                               <button className="pos-table-new-order" type="button" onClick={() => startOrderAtTable(table)}>
@@ -2644,9 +2735,10 @@ function App() {
                           <OrderQuantityControl
                             key={`${data.activeOrderId ?? 'new'}-${entry.lineId ?? item.id}`}
                             quantity={entry.quantity}
+                            step={getMenuOrderQuantityStep(item)}
                             disabled={billFinalized}
                             itemName={item.name}
-                            onStep={(delta) => changeQuantity(entry.lineId ?? item.id, delta)}
+                            onStep={(direction) => changeQuantity(entry.lineId ?? item.id, direction, getMenuOrderQuantityStep(item))}
                             onChange={(quantity) => setQuantity(entry.lineId ?? item.id, quantity)}
                           />
                             <strong className="order-line-total">{formatCurrency(((billFinalized
@@ -2805,14 +2897,15 @@ function App() {
                       <span>Mark paid · {paymentMethod}</span><span>{formatCurrency(cartTotal)} <Check size={15} /></span>
                     </button>
                   )}
-                  {loggedInUser.role === 'cashier' && data.activeOrderId &&
-                    (activeOrder?.status !== 'billed' || editingBillOrderId === activeOrder.id) && (
-                    <button className="new-order-button cancel-order-button" type="button" onClick={cancelActiveOrder}>Cancel this order</button>
-                  )}
                   {(data.cart.length > 0 || data.activeOrderId) && (
-                    <button className="new-order-button" type="button" onClick={startNewOrder}>
-                      Start a new order
-                    </button>
+                    <div className={`order-action-pair ${canCancelActiveOrder ? '' : 'single'}`}>
+                      {canCancelActiveOrder && (
+                        <button className="new-order-button cancel-order-button" type="button" onClick={cancelActiveOrder}>Cancel order</button>
+                      )}
+                      <button className="new-order-button start-new-order-button" type="button" onClick={startNewOrder}>
+                        Start new order
+                      </button>
+                    </div>
                   )}
                 </div>
               </aside>
@@ -2875,7 +2968,7 @@ function App() {
               >
                 <Icon size={19} />
                 <span>{item.key === 'pos' ? 'POS' : item.key === 'kitchen' ? 'Kitchen' : item.label}</span>
-                {item.key === 'pos' && cartCount > 0 && <i>{cartCount}</i>}
+                {item.key === 'pos' && cartCount > 0 && <i>{formatOrderQuantity(cartCount)}</i>}
               </button>
             )
           })}
@@ -2899,7 +2992,7 @@ function App() {
         </nav>
         {screen === 'pos' && cartCount > 0 && !mobileCartOpen && (
           <button className="mobile-view-cart" type="button" onClick={() => setMobileCartOpen(true)}>
-            <span><ShoppingCart size={17} /> View order · {cartCount}</span>
+            <span><ShoppingCart size={17} /> View order · {formatOrderQuantity(cartCount)}</span>
             <strong>{formatCurrency(cartTotal)}</strong>
           </button>
         )}
@@ -2995,17 +3088,17 @@ function ReceiptDocument({
         <div className="print-meta"><strong>Moved from</strong><span>{order.previousTable}</span></div>
       )}
       {order.orderType === 'Delivery' && (
-        <>
-          {order.customerName && <div className="print-meta"><span>Customer</span><span>{order.customerName}</span></div>}
-          {order.customerPhone && <div className="print-meta"><span>Phone</span><span>{order.customerPhone}</span></div>}
-          {order.deliveryAddress && <div className="print-meta"><span>Address</span><span>{order.deliveryAddress}</span></div>}
-        </>
+        <div className="print-delivery-details">
+          {order.customerName && <div className="print-delivery-row"><strong>Customer</strong><span>{order.customerName}</span></div>}
+          {order.customerPhone && <div className="print-delivery-row"><strong>Phone</strong><span>{order.customerPhone}</span></div>}
+          {order.deliveryAddress && <div className="print-delivery-row"><strong>Address</strong><span>{order.deliveryAddress}</span></div>}
+        </div>
       )}
       <div className="print-rule" />
       {order.items.map((item) => (
         <div className="print-order-item" key={item.lineId ?? item.menuItemId}>
           <div className="print-line">
-            <span>{item.quantity} × {item.name}</span>
+            <span>{formatOrderQuantity(item.quantity)} × {item.name}</span>
             {!isKitchenTicket && <span>{formatCurrency(item.price * item.quantity)}</span>}
           </div>
           {isKitchenTicket && item.platterContents?.some((component) => component.quantity > 0) && (
@@ -3037,15 +3130,17 @@ function ReceiptDocument({
 
 function OrderQuantityControl({
   quantity,
+  step,
   disabled,
   itemName,
   onStep,
   onChange,
 }: {
   quantity: number
+  step: number
   disabled: boolean
   itemName: string
-  onStep: (delta: number) => void
+  onStep: (direction: -1 | 1) => void
   onChange: (quantity: number) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -3053,19 +3148,19 @@ function OrderQuantityControl({
   return (
     <div className="quantity-control">
       <button type="button" disabled={disabled} onClick={() => {
-        const nextQuantity = Math.max(0, Math.round((quantity - 0.25) * 100) / 100)
+        const nextQuantity = stepOrderQuantity(quantity, -1, step)
         if (inputRef.current) inputRef.current.value = String(nextQuantity)
-        onStep(-0.25)
-      }} aria-label={`Reduce ${itemName} by a quarter`}>
+        onStep(-1)
+      }} aria-label={`Reduce ${itemName} by ${formatOrderQuantity(step)}`}>
         <Minus size={13} />
       </button>
       <input
         ref={inputRef}
         className="quantity-input"
         type="number"
-        min="0.25"
-        step="0.25"
-        defaultValue={String(quantity)}
+        min="0.001"
+        step="0.001"
+        defaultValue={formatOrderQuantity(quantity)}
         disabled={disabled}
         aria-label={`Quantity for ${itemName}`}
         onChange={(event) => {
@@ -3079,16 +3174,16 @@ function OrderQuantityControl({
             event.currentTarget.value = String(quantity)
             return
           }
-          const rounded = Math.round(quantityValue * 100) / 100
+          const rounded = roundOrderQuantity(quantityValue)
           event.currentTarget.value = String(rounded)
           onChange(rounded)
         }}
       />
       <button type="button" disabled={disabled} onClick={() => {
-        const nextQuantity = Math.round((quantity + 0.25) * 100) / 100
+        const nextQuantity = stepOrderQuantity(quantity, 1, step)
         if (inputRef.current) inputRef.current.value = String(nextQuantity)
-        onStep(0.25)
-      }} aria-label={`Increase ${itemName} by a quarter`}>
+        onStep(1)
+      }} aria-label={`Increase ${itemName} by ${formatOrderQuantity(step)}`}>
         <Plus size={13} />
       </button>
     </div>
@@ -3149,7 +3244,7 @@ function KitchenDisplay({
                 {order.items.map((item) => (
                   <Fragment key={`${order.id}-${item.lineId ?? item.menuItemId}`}>
                     <li>
-                      <span>{item.quantity}×</span>
+                      <span>{formatOrderQuantity(item.quantity)}×</span>
                       <strong>{item.name}</strong>
                     </li>
                     {item.platterContents?.filter((component) => component.quantity > 0).map((component) => (
@@ -4016,6 +4111,7 @@ function ExpensePanel({
 }) {
   const [form, setForm] = useState({
     category: 'Rent' as Expense['category'],
+    frequency: 'daily' as NonNullable<Expense['frequency']>,
     title: '',
     amount: '0',
     note: '',
@@ -4028,11 +4124,12 @@ function ExpensePanel({
       id: crypto.randomUUID(),
       date: new Date().toISOString(),
       category: form.category,
+      frequency: form.frequency,
       title: form.title.trim() || form.category,
       amount: Number(form.amount),
       note: form.note.trim() || 'General expense',
     })
-    setForm({ category: 'Rent', title: '', amount: '0', note: '' })
+    setForm({ category: 'Rent', frequency: 'daily', title: '', amount: '0', note: '' })
   }
 
   return (
@@ -4040,8 +4137,8 @@ function ExpensePanel({
       <div className="page-heading">
         <div>
           <div className="eyebrow"><span className="eyebrow-dot" /> EXPENSES</div>
-          <h1>Daily expense log</h1>
-          <p>Track rent, salaries, food costs, and daily shop operations.</p>
+          <h1>Expense log</h1>
+          <p>Record daily operating costs and one-time monthly expenses.</p>
         </div>
       </div>
 
@@ -4058,6 +4155,13 @@ function ExpensePanel({
               </select>
             </label>
             <label>
+              <span>Expense period</span>
+              <select value={form.frequency} onChange={(event) => setForm((current) => ({ ...current, frequency: event.target.value as NonNullable<Expense['frequency']> }))}>
+                <option value="daily">Daily</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+            <label>
               <span>Amount</span>
               <input type="number" min="1" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))} />
             </label>
@@ -4070,6 +4174,9 @@ function ExpensePanel({
               <input value={form.note} onChange={(event) => setForm((current) => ({ ...current, note: event.target.value }))} placeholder="Shop rent, meat order, gas refill..." />
             </label>
           </div>
+          {form.frequency === 'monthly' && (
+            <p className="settings-note">Counted once on the date you save it. It is not automatically repeated next month.</p>
+          )}
           <button
             className="primary-button"
             type="button"
@@ -4089,7 +4196,7 @@ function ExpensePanel({
                   <span className="stack-tag">{expense.category}</span>
                   <div>
                     <strong>{formatCurrency(expense.amount)}</strong>
-                    <small>{expense.title ?? expense.note} · {expense.note}</small>
+                    <small>{expense.title ?? expense.note} · {getExpenseFrequency(expense)} · {expense.note}</small>
                   </div>
                   <button type="button" className="chip danger" onClick={() => onDeleteExpense(expense.id)}>Remove</button>
                 </div>
@@ -4104,18 +4211,22 @@ function ExpensePanel({
 
 function CreditDebitPanel({
   entries,
+  orders,
   today,
   onAdd,
   onUpdate,
   onDelete,
   onAddPayment,
+  onOpenOrder,
 }: {
   entries: CreditDebitEntry[]
+  orders: Order[]
   today: string
   onAdd: (entry: CreditDebitEntry) => boolean
   onUpdate: (entry: CreditDebitEntry) => boolean
   onDelete: (entryId: string) => void
   onAddPayment: (entryId: string, payment: LedgerPayment) => boolean
+  onOpenOrder: (order: Order) => void
 }) {
   const [form, setForm] = useState({
     type: 'credit' as CreditDebitEntry['type'],
@@ -4130,6 +4241,7 @@ function CreditDebitPanel({
   const [paymentNote, setPaymentNote] = useState('')
   const summary = getCreditDebitSummary(entries, today)
   const sortedEntries = entries.slice().sort((first, second) => second.date.localeCompare(first.date))
+  const previousUnpaidOrders = useMemo(() => getPreviousDayUnpaidOrders(orders, today), [orders, today])
   const groupedEntries = (type: CreditDebitEntry['type']) => {
     const people = new Map<string, CreditDebitEntry[]>()
     sortedEntries.filter((entry) => entry.type === type).forEach((entry) => {
@@ -4313,6 +4425,24 @@ function CreditDebitPanel({
           </div>
         </div>
       </div>
+      <div className="panel list-panel previous-unpaid-bills">
+        <h2>Unpaid bills from earlier days</h2>
+        <p>Open a saved order to generate its bill, edit an unpaid bill, or record payment.</p>
+        <div className="stack-list">
+          {previousUnpaidOrders.length ? previousUnpaidOrders.map((order) => (
+            <button type="button" className="unpaid-order-row" key={order.id} onClick={() => onOpenOrder(order)}>
+              <span>
+                <strong>{order.orderType === 'Dine-in' ? formatOrderLocation(order) : order.customerName || order.orderType}</strong>
+                <small>{order.orderType} · {order.status} · {new Date(order.createdAt).toLocaleDateString('en-PK')} · {order.items.length} dishes</small>
+              </span>
+              <span className="unpaid-order-amount">
+                <strong>{formatCurrency(order.total)}</strong>
+                <small>Open bill</small>
+              </span>
+            </button>
+          )) : <div className="empty-box">No unpaid orders from earlier days.</div>}
+        </div>
+      </div>
     </section>
   )
 }
@@ -4347,7 +4477,7 @@ function ReportsPanel({
     rows: { label: string; value: string }[]
     items?: { name: string; quantity: number }[]
   } | null>(null)
-  const closingArchive = getClosingArchive(closings, now)
+  const closingArchive = getClosingArchive(closings, now, expenses)
   const ledgerSummary = getCreditDebitSummary(creditDebit, selectedDate)
   const start = new Date(`${selectedDate}T00:00:00`)
   const periodEnd = new Date(start)
@@ -4357,21 +4487,13 @@ function ReportsPanel({
     inPeriod(order.createdAt) || (order.status === 'paid' && inPeriod(order.paidAt ?? order.createdAt)),
   )
   const paidOrders = orders.filter((order) => order.status === 'paid' && inPeriod(order.paidAt ?? order.createdAt))
-  const periodExpenses = expenses.filter((expense) => inPeriod(expense.date))
+  const periodExpenses = getExpensesForDate(expenses, selectedDate)
   const totalSales = paidOrders.reduce((sum, order) => sum + order.total, 0)
   const totalCash = paidOrders.filter((order) => order.paymentMethod === 'Cash').reduce((sum, order) => sum + order.total, 0)
   const totalEasypaisa = paidOrders.filter((order) => order.paymentMethod === 'Easypaisa').reduce((sum, order) => sum + order.total, 0)
   const totalBank = paidOrders.filter((order) => order.paymentMethod === 'Bank' || order.paymentMethod === 'Account' || order.paymentMethod === 'Card').reduce((sum, order) => sum + order.total, 0)
   const totalExpense = periodExpenses.reduce((sum, expense) => sum + expense.amount, 0)
   const itemCost = paidOrders.reduce((sum, order) => sum + order.items.reduce((subtotal, item) => subtotal + item.unitCost * item.quantity, 0), 0)
-  const bestSeller = (() => {
-    const counts = new Map<string, number>()
-    paidOrders.forEach((order) => {
-      order.items.forEach((item) => counts.set(item.name, (counts.get(item.name) ?? 0) + item.quantity))
-    })
-    const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]
-    return top ? `${top[0]} · ${top[1]} sold` : 'No sales yet'
-  })()
   const menuCount = menu.filter((item) => item.available).length
   const periodLabel = selectedDate === localDateKey(now) ? 'Today' : selectedDate
   const periodClosings = closingArchive.recent
@@ -4411,9 +4533,7 @@ function ReportsPanel({
         { label: 'Easypaisa', value: formatCurrency(totalEasypaisa) },
         { label: 'Bank', value: formatCurrency(totalBank) },
         { label: 'Expenses', value: formatCurrency(totalExpense) },
-        { label: 'Estimated item cost', value: formatCurrency(itemCost) },
         { label: 'Profit / loss', value: formatCurrency(totalSales - totalExpense - itemCost) },
-        { label: 'Best seller', value: bestSeller },
         { label: 'Credit added', value: formatCurrency(ledgerSummary.creditAddedToday) },
         { label: 'Debit added', value: formatCurrency(ledgerSummary.debitAddedToday) },
       ],
@@ -4433,7 +4553,6 @@ function ReportsPanel({
         { label: 'Easypaisa', value: formatCurrency(displayedClosing.totalEasypaisa) },
         { label: 'Bank', value: formatCurrency(displayedClosing.totalBank) },
         { label: 'Expenses', value: formatCurrency(displayedClosing.totalExpense) },
-        { label: 'Estimated item cost', value: formatCurrency(displayedClosing.estimatedItemCost) },
         { label: 'Cash in hand', value: formatCurrency(displayedClosing.cashInHand) },
         { label: 'Profit / loss', value: formatCurrency(displayedClosing.profit) },
       ],
@@ -4475,14 +4594,12 @@ function ReportsPanel({
       <div className="report-grid">
         <div className="report-card"><span>{periodLabel} sales</span><strong>{formatCurrency(totalSales)}</strong></div>
         <div className="report-card"><span>{periodLabel} expenses</span><strong>{formatCurrency(totalExpense)}</strong></div>
-        <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(itemCost)}</strong></div>
         <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(totalSales - totalExpense - itemCost)}</strong></div>
         <div className="report-card"><span>Cash</span><strong>{formatCurrency(totalCash)}</strong></div>
         <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(totalEasypaisa)}</strong></div>
         <div className="report-card"><span>Bank</span><strong>{formatCurrency(totalBank)}</strong></div>
         <div className="report-card"><span>Credit added</span><strong>{formatCurrency(ledgerSummary.creditAddedToday)}</strong></div>
         <div className="report-card"><span>Debit added</span><strong>{formatCurrency(ledgerSummary.debitAddedToday)}</strong></div>
-        <div className="report-card"><span>Best seller</span><strong>{bestSeller}</strong></div>
       </div>
 
       <div className="panel list-panel report-list">
@@ -4494,7 +4611,7 @@ function ReportsPanel({
               <tr key={order.id} className="order-row-clickable" onClick={() => onOpenOrder(order)}>
                 <td><strong className="order-number">{order.number}</strong><br /><small>Order {formatTime(order.createdAt)}{order.paidAt ? ` · Paid ${formatTime(order.paidAt)}` : ''}</small></td>
                 <td>{formatOrderLocation(order)} · {order.orderType}</td>
-                <td className="recent-items">{order.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')}</td>
+                <td className="recent-items">{order.items.map((item) => `${formatOrderQuantity(item.quantity)} × ${item.name}`).join(', ')}</td>
                 <td>{formatCurrency(order.discount)}</td>
                 <td><span className={`status-pill ${order.status === 'paid' ? 'paid' : order.status === 'cancelled' ? 'cancelled' : 'unpaid'}`}>{order.status}</span></td>
                 <td>{order.paymentMethod === 'Account' || order.paymentMethod === 'Card' ? 'Bank' : order.paymentMethod ?? '—'}</td>
@@ -4529,13 +4646,13 @@ function ReportsPanel({
         <div className="stack-list">
           <div className="stack-row"><div><strong>Menu items live</strong><small>{menuCount} available dishes</small></div><span className="stack-tag">Live</span></div>
           <div className="stack-row"><div><strong>Paid orders</strong><small>{paidOrders.length} completed bills</small></div><span className="stack-tag">{paidOrders.length}</span></div>
-          <div className="stack-row"><div><strong>Estimated profit</strong><small>Sales − expenses − estimated item cost</small></div><span className="stack-tag">{formatCurrency(totalSales - totalExpense - itemCost)}</span></div>
+          <div className="stack-row"><div><strong>Profit / loss</strong><small>Sales − expenses − recipe cost</small></div><span className="stack-tag">{formatCurrency(totalSales - totalExpense - itemCost)}</span></div>
           <div className="stack-row"><div><strong>Credit added</strong><small>Customer balances created on {selectedDate}</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.creditAddedToday)}</span></div>
           <div className="stack-row"><div><strong>Debit added</strong><small>Restaurant balances created on {selectedDate}</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.debitAddedToday)}</span></div>
           <div className="stack-row"><div><strong>Credit received today</strong><small>Customer repayments</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.creditReceivedToday)}</span></div>
           <div className="stack-row"><div><strong>Debit paid today</strong><small>Supplier / other repayments</small></div><span className="stack-tag">{formatCurrency(ledgerSummary.debitPaidToday)}</span></div>
           {periodExpenses.slice(0, 5).map((expense) => (
-            <div className="stack-row" key={expense.id}><div><strong>{expense.title ?? expense.category}</strong><small>{expense.category} · {new Date(expense.date).toLocaleDateString()}</small></div><span className="stack-tag">{formatCurrency(expense.amount)}</span></div>
+            <div className="stack-row" key={expense.id}><div><strong>{expense.title ?? expense.category}</strong><small>{expense.category} · {getExpenseFrequency(expense)} · {new Date(expense.date).toLocaleDateString()}</small></div><span className="stack-tag">{formatCurrency(expense.amount)}</span></div>
           ))}
         </div>
       </div>
@@ -4575,15 +4692,13 @@ function ReportsPanel({
                       <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(closing.totalEasypaisa)}</strong></div>
                       <div className="report-card"><span>Bank</span><strong>{formatCurrency(closing.totalBank)}</strong></div>
                       <div className="report-card"><span>Expenses</span><strong>{formatCurrency(closing.totalExpense)}</strong></div>
-                      <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(closing.estimatedItemCost)}</strong></div>
                       <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(closing.cashInHand)}</strong></div>
                       <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(closing.profit)}</strong></div>
-                      <div className="report-card"><span>Best seller</span><strong>{closing.bestSeller ? `${closing.bestSeller.name} · ${closing.bestSeller.quantity}` : 'Not recorded'}</strong></div>
                     </div>
                     <div className="closing-sold-items">
                       <h3>Items sold · preview only</h3>
                       {getSoldItemBreakdown(closing).length ? getSoldItemBreakdown(closing).map((item) => (
-                        <div className="stack-row" key={item.name}><strong>{item.name}</strong><span className="stack-tag">{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })}</span></div>
+                        <div className="stack-row" key={item.name}><strong>{item.name}</strong><span className="stack-tag">{formatOrderQuantity(item.quantity)}</span></div>
                       )) : <p>No item sales recorded for this closing.</p>}
                     </div>
                   </div>
@@ -4594,36 +4709,36 @@ function ReportsPanel({
         </div>
       </div>
       <div className="panel list-panel report-list">
-        <h2>Weekly summaries · older than 7 days</h2>
+        <h2>Weekly reports</h2>
         <div className="stack-list">
           {closingArchive.weekly.length ? closingArchive.weekly.map((summary) => (
             <button type="button" className="stack-row archived-closing-row archive-preview-trigger" key={summary.id} onClick={() => setSelectedArchiveReport(summary)}>
-              <div><strong>{summary.label}</strong><small>{summary.closingCount} archived closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)} · Item cost {formatCurrency(summary.estimatedItemCost)}</small></div>
+              <div><strong>{summary.label}</strong><small>{summary.closingCount} daily closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)}</small></div>
               <span className="closing-totals">
                 <span>Revenue {formatCurrency(summary.totalSale)}</span>
                 <span>Profit {formatCurrency(summary.profit)}</span>
               </span>
-              <span className="archive-preview-hint">View full report →</span>
+              <span className="archive-preview-hint">Open full weekly report →</span>
             </button>
-          )) : <div className="empty-box">Weekly summaries appear after a closing is more than 7 days old.</div>}
+          )) : <div className="empty-box">Weekly reports appear after the first daily closing.</div>}
         </div>
       </div>
       <div className="panel list-panel report-list">
-        <h2>Monthly summaries · closings older than 4 weeks</h2>
+        <h2>Monthly reports</h2>
         <div className="stack-list">
           {closingArchive.monthly.length ? closingArchive.monthly.map((summary) => (
             <button type="button" className="stack-row archived-closing-row archive-preview-trigger" key={summary.id} onClick={() => setSelectedArchiveReport(summary)}>
-              <div><strong>{summary.label}</strong><small>{summary.closingCount} daily closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)} · Item cost {formatCurrency(summary.estimatedItemCost)}</small></div>
+              <div><strong>{summary.label}</strong><small>{summary.closingCount} daily closings · {summary.orderCount} orders · Expenses {formatCurrency(summary.totalExpense)}</small></div>
               <span className="closing-totals">
                 <span>Revenue {formatCurrency(summary.totalSale)}</span>
                 <span>Profit {formatCurrency(summary.profit)}</span>
               </span>
-              <span className="archive-preview-hint">View full report →</span>
+              <span className="archive-preview-hint">Open full monthly report →</span>
             </button>
-          )) : <div className="empty-box">Monthly summaries appear when closings are more than 4 weeks old.</div>}
+          )) : <div className="empty-box">Monthly reports appear after the first daily closing.</div>}
         </div>
       </div>
-      {selectedArchiveReport && (
+      {selectedArchiveReport && createPortal(
         <div className="archive-report-backdrop">
           <section className="archive-report-preview" role="dialog" aria-modal="true" aria-labelledby="archive-report-title">
             <header className="archive-report-heading">
@@ -4642,15 +4757,13 @@ function ReportsPanel({
                 <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(selectedArchiveReport.totalEasypaisa)}</strong></div>
                 <div className="report-card"><span>Bank</span><strong>{formatCurrency(selectedArchiveReport.totalBank)}</strong></div>
                 <div className="report-card"><span>Expenses</span><strong>{formatCurrency(selectedArchiveReport.totalExpense)}</strong></div>
-                <div className="report-card"><span>Estimated item cost</span><strong>{formatCurrency(selectedArchiveReport.estimatedItemCost)}</strong></div>
                 <div className="report-card"><span>Profit / loss</span><strong>{formatCurrency(selectedArchiveReport.profit)}</strong></div>
-                <div className="report-card"><span>Best seller</span><strong>{selectedArchiveReport.bestSeller ? `${selectedArchiveReport.bestSeller.name} · ${selectedArchiveReport.bestSeller.quantity}` : 'Not recorded'}</strong></div>
               </div>
               <div className="archive-report-day-list">
                 <h3>Daily closing details</h3>
                 <div className="recent-table-wrap">
                   <table className="recent-table archive-report-table">
-                    <thead><tr><th>DATE</th><th>ORDERS</th><th>SALES</th><th>CASH</th><th>EASYPAISA</th><th>BANK</th><th>EXPENSE</th><th>ITEM COST</th><th>PROFIT</th></tr></thead>
+                    <thead><tr><th>DATE</th><th>ORDERS</th><th>SALES</th><th>CASH</th><th>EASYPAISA</th><th>BANK</th><th>EXPENSE</th><th>PROFIT</th></tr></thead>
                     <tbody>{selectedArchiveReport.dailyClosings.map((closing) => (
                       <tr key={closing.id}>
                         <td>{closing.date}</td>
@@ -4660,7 +4773,6 @@ function ReportsPanel({
                         <td>{formatCurrency(closing.totalEasypaisa)}</td>
                         <td>{formatCurrency(closing.totalBank)}</td>
                         <td>{formatCurrency(closing.totalExpense)}</td>
-                        <td>{formatCurrency(closing.estimatedItemCost)}</td>
                         <td>{formatCurrency(closing.profit)}</td>
                       </tr>
                     ))}</tbody>
@@ -4673,7 +4785,8 @@ function ReportsPanel({
               <button type="button" className="primary-button" onClick={printArchiveReport}><Printer size={15} /> Print / Save PDF</button>
             </footer>
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
       {printPreview && (
         <div className="archive-report-backdrop">
@@ -4698,7 +4811,7 @@ function ReportsPanel({
                 <div className="report-summary-preview-items">
                   <h3>Items sold · preview only · not printed</h3>
                   {printPreview.items.length ? printPreview.items.map((item) => (
-                    <div className="stack-row" key={item.name}><strong>{item.name}</strong><span>{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })}</span></div>
+                    <div className="stack-row" key={item.name}><strong>{item.name}</strong><span>{formatOrderQuantity(item.quantity)}</span></div>
                   )) : <p>No item sales recorded for this closing.</p>}
                 </div>
               )}
@@ -4814,6 +4927,8 @@ function SettingsPanel({
       ? 'Saved data differs between this device and the cloud. Choose which copy to keep below.'
       : syncStatus === 'error'
         ? 'Data is still saved on this device. The owner can review the connection settings.'
+        : syncSettings.provider === 'supabase' && syncConfigured && !supabaseUserEmail
+          ? 'Sign in to Supabase on this device once; the restaurant Owner login is separate.'
         : syncConfigured
           ? 'Changes are saved here and update connected devices automatically when online.'
           : 'Changes are saved on this device. Set up a connection to share them with other devices.'
@@ -5264,15 +5379,13 @@ function DailyClosingPanel({
   const totalBank = saleOrders
     .filter((order) => order.paymentMethod === 'Bank' || order.paymentMethod === 'Account' || order.paymentMethod === 'Card')
     .reduce((sum, order) => sum + order.total, 0)
-  const totalExpense = expenses.filter((expense) => localDateKey(new Date(expense.date)) === date).reduce((sum, expense) => sum + expense.amount, 0)
+  const totalExpense = getExpensesForDate(expenses, date).reduce((sum, expense) => sum + expense.amount, 0)
   const creditDebitSummary = getCreditDebitSummary(creditDebit, date)
   const estimatedItemCost = saleOrders.reduce((sum, order) => sum + order.items.reduce((itemSum, item) => itemSum + item.unitCost * item.quantity, 0), 0)
   const soldItems = new Map<string, number>()
   saleOrders.forEach((order) => {
     order.items.forEach((item) => soldItems.set(item.name, (soldItems.get(item.name) ?? 0) + item.quantity))
   })
-  const topSeller = [...soldItems.entries()].sort((first, second) => second[1] - first[1])[0]
-  const bestSeller = topSeller ? { name: topSeller[0], quantity: topSeller[1] } : null
   const soldItemBreakdown = [...soldItems.entries()]
     .map(([name, quantity]) => ({ name, quantity }))
     .sort((first, second) => second.quantity - first.quantity)
@@ -5284,7 +5397,7 @@ function DailyClosingPanel({
       `Closing number: ${todayClosings.length + 1}`,
       `Orders today: ${todayOrderCount}`,
       `Total sale: ${formatCurrency(totalSale)}`,
-      `Best seller: ${bestSeller ? `${bestSeller.name} (${bestSeller.quantity})` : 'None'}`,
+      `Expenses: ${formatCurrency(totalExpense)}`,
       `Cash: ${formatCurrency(totalCash)}`,
       `Easypaisa: ${formatCurrency(totalEasypaisa)}`,
       `Bank: ${formatCurrency(totalBank)}`,
@@ -5309,7 +5422,6 @@ function DailyClosingPanel({
       cashInHand,
       cashierSubmittedAmount,
       orderCount: todayOrderCount,
-      bestSeller,
       soldItems: soldItemBreakdown,
       estimatedItemCost,
       profit: totalSale - totalExpense - estimatedItemCost,
@@ -5329,12 +5441,12 @@ function DailyClosingPanel({
       <div className="report-grid">
         <div className="report-card"><span>Orders today</span><strong>{todayOrderCount}</strong></div>
         <div className="report-card"><span>Total sale</span><strong>{formatCurrency(totalSale)}</strong></div>
+        <div className="report-card"><span>Total expenses</span><strong>{formatCurrency(totalExpense)}</strong></div>
         <div className="report-card"><span>Total cash</span><strong>{formatCurrency(totalCash)}</strong></div>
         <div className="report-card"><span>Easypaisa</span><strong>{formatCurrency(totalEasypaisa)}</strong></div>
         <div className="report-card"><span>Bank</span><strong>{formatCurrency(totalBank)}</strong></div>
         <div className="report-card"><span>Credit added</span><strong>{formatCurrency(creditDebitSummary.creditAddedToday)}</strong></div>
         <div className="report-card"><span>Debit added</span><strong>{formatCurrency(creditDebitSummary.debitAddedToday)}</strong></div>
-        <div className="report-card"><span>Best seller</span><strong>{bestSeller ? `${bestSeller.name} · ${bestSeller.quantity} sold` : 'No sales yet'}</strong></div>
         <div className="report-card"><span>Cash in hand</span><strong>{formatCurrency(cashInHand)}</strong></div>
       </div>
 
@@ -5342,9 +5454,8 @@ function DailyClosingPanel({
         <h2>Closing summary</h2>
         <div className="stack-list">
           <div className="stack-row"><div><strong>Total expense</strong><small>Expenses entered today</small></div><span className="stack-tag">{formatCurrency(totalExpense)}</span></div>
-          <div className="stack-row"><div><strong>Estimated item cost</strong><small>From order item costs</small></div><span className="stack-tag">{formatCurrency(estimatedItemCost)}</span></div>
           <div className="stack-row"><div><strong>Cash submitted</strong><small>Automatically matches recorded cash payments</small></div><span className="stack-tag">{formatCurrency(cashierSubmittedAmount)}</span></div>
-          <div className="stack-row"><div><strong>Net operating result</strong><small>Sales − expenses − estimated item cost</small></div><span className="stack-tag">{formatCurrency(totalSale - totalExpense - estimatedItemCost)}</span></div>
+          <div className="stack-row"><div><strong>Net profit / loss</strong><small>Sales − expenses − recipe cost</small></div><span className="stack-tag">{formatCurrency(totalSale - totalExpense - estimatedItemCost)}</span></div>
         </div>
         {todayClosings.length > 0 && (
           <div className="settings-note">Today already has {todayClosings.length} saved closing{todayClosings.length === 1 ? '' : 's'}. You can save another snapshot at any time.</div>
@@ -5354,7 +5465,7 @@ function DailyClosingPanel({
             {soldItemBreakdown.length ? soldItemBreakdown.map((item) => (
               <div className="stack-row" key={item.name}>
                 <strong>{item.name}</strong>
-                <span className="stack-tag">{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })}</span>
+                <span className="stack-tag">{formatOrderQuantity(item.quantity)}</span>
               </div>
             )) : <p>No paid items recorded yet.</p>}
           </div>
@@ -5649,7 +5760,7 @@ function Dashboard({
                   <tr key={order.id} onClick={() => isOwner ? openOrderReview(order) : onOpenOrder(order)} className="order-row-clickable">
                     <td><strong className="order-number">{order.number}</strong></td>
                     <td><span className="table-pill">{formatOrderLocation(order)}</span></td>
-                    <td className="recent-items">{order.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')}</td>
+                    <td className="recent-items">{order.items.map((item) => `${formatOrderQuantity(item.quantity)} × ${item.name}`).join(', ')}</td>
                     <td>
                       <strong>{formatCurrency(order.total)}</strong>
                       {order.discount > 0 && <small className="owner-bill-adjustment">Bill {formatCurrency(getOrderTotalBeforeDiscount(order))} · discount {formatCurrency(order.discount)}</small>}
@@ -5698,7 +5809,7 @@ function Dashboard({
               <div className="owner-order-item-list">
                 {reviewedOrder.items.map((item) => (
                   <div className="stack-row" key={`${reviewedOrder.id}-${item.lineId ?? item.menuItemId}`}>
-                    <span>{item.quantity.toLocaleString('en-PK', { maximumFractionDigits: 2 })} × {item.name}</span>
+                    <span>{formatOrderQuantity(item.quantity)} × {item.name}</span>
                     <strong>{formatCurrency(item.price * item.quantity)}</strong>
                   </div>
                 ))}
